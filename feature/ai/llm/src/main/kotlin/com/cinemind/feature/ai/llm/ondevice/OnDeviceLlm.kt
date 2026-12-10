@@ -140,7 +140,7 @@ class OnDeviceLlm @Inject constructor(
     }
 
     /** Every model whose file is installed and verified. */
-    fun installedModels(): List<ModelSpec> = ModelCatalog.ALL.filter { !it.speech && store.isInstalled(it) }
+    fun installedModels(): List<ModelSpec> = ModelCatalog.ALL.filter { !it.speech && !it.tool && store.isInstalled(it) }
 
     /** The installed speech-to-text model (Whisper): the chosen one, else the first installed; null = use Gemma's audio. */
     fun speechModel(): ModelSpec? {

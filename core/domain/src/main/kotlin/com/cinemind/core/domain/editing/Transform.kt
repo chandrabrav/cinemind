@@ -82,6 +82,8 @@ data class ClipFraming(
     val maskPlace: MaskPlace = MaskPlace(),
     /** How an overlay mixes with what is under it. */
     val blend: OverlayBlend = OverlayBlend.NORMAL,
+    /** 3D zoom on a photo (needs its depth map): 0 = off, 1 = strong. */
+    val depth3d: Float = 0f,
     /** Effect around the AI-cut-out subject. */
     val subject: SubjectLook = SubjectLook.NONE,
     /** This clip's own sound level, 0..2 (1 = as recorded). Sound, not picture: not part of [isNone]. */
@@ -91,7 +93,7 @@ data class ClipFraming(
 ) {
     /** The gain this clip's sound is played at. */
     val gain: Float get() = if (muted) 0f else volume.coerceIn(0f, 2f)
-    val isNone: Boolean get() = crop.isNone && quarterTurns % 4 == 0 && !flipH && !flipV && !fill && keys.all { it.isIdentity } && chroma == null && mask == MaskShape.NONE && subject == SubjectLook.NONE && blend == OverlayBlend.NORMAL
+    val isNone: Boolean get() = crop.isNone && quarterTurns % 4 == 0 && !flipH && !flipV && !fill && keys.all { it.isIdentity } && chroma == null && mask == MaskShape.NONE && subject == SubjectLook.NONE && blend == OverlayBlend.NORMAL && depth3d <= 0f
     val hasKeyOrMask: Boolean get() = chroma != null || mask != MaskShape.NONE || blend != OverlayBlend.NORMAL
     val hasMotion: Boolean get() = keys.size >= 2 && keys.zipWithNext().any { (a, b) -> !a.sameLook(b) }
 
@@ -111,6 +113,7 @@ data class ClipFraming(
                 (if (maskPlace.isDefault) "" else String.format(Locale.ROOT, ",%.3f,%.3f,%.3f,%.1f,%d", maskPlace.x, maskPlace.y, maskPlace.size, maskPlace.angle, if (maskPlace.invert) 1 else 0))
         }
         if (blend != OverlayBlend.NORMAL) parts += "blend=${blend.name}"
+        if (depth3d > 0f) parts += String.format(Locale.ROOT, "d3=%.2f", depth3d.coerceIn(0f, 1f))
         if (subject != SubjectLook.NONE) parts += "subj=${subject.name}"
         if (keys.isNotEmpty()) {
             parts += "keys=" + keys.sortedBy { it.sourceUs }.joinToString("|") {
@@ -136,6 +139,7 @@ data class ClipFraming(
                     }
                     "subj" -> f = f.copy(subject = SubjectLook.from(v))
                     "blend" -> f = f.copy(blend = OverlayBlend.entries.firstOrNull { it.name == v } ?: OverlayBlend.NORMAL)
+                    "d3" -> f = f.copy(depth3d = (v.toFloatOrNull() ?: 0f).coerceIn(0f, 1f))
                     "turn" -> f = f.copy(quarterTurns = (v.toIntOrNull() ?: 0).mod(4))
                     "flip" -> f = f.copy(flipH = 'h' in v, flipV = 'v' in v)
                     "fill" -> f = f.copy(fill = v == "1")
