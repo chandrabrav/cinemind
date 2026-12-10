@@ -167,6 +167,10 @@ enum class SpeedRampPreset(val label: String, val shape: List<Pair<Float, Float>
     FAST_IN_SLOW_OUT("Fast in, slow out", listOf(0f to 2.5f, 0.6f to 1f, 1f to 0.4f)),
     SLOW_IN_FAST_OUT("Slow in, fast out", listOf(0f to 0.4f, 0.4f to 1f, 1f to 2.5f)),
     VELOCITY("Velocity", listOf(0f to 1f, 0.25f to 3f, 0.45f to 0.3f, 0.6f to 0.3f, 0.8f to 3f, 1f to 1f)),
+    BULLET("Bullet time", listOf(0f to 2f, 0.3f to 0.15f, 0.7f to 0.15f, 1f to 2f)),
+    FLASH_IN("Flash in", listOf(0f to 4f, 0.3f to 4f, 0.45f to 1f, 1f to 1f)),
+    FLASH_OUT("Flash out", listOf(0f to 1f, 0.55f to 1f, 0.7f to 4f, 1f to 4f)),
+    JUMP("Jump cut", listOf(0f to 1f, 0.3f to 1f, 0.36f to 5f, 0.54f to 5f, 0.6f to 1f, 1f to 1f)),
     ;
 
     fun pointsFor(clip: Clip): List<SpeedPoint> {

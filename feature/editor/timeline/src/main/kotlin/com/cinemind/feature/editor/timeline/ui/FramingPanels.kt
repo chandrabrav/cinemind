@@ -19,7 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -44,6 +47,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.cinemind.core.domain.editing.ClipFraming
+import com.cinemind.core.domain.editing.CopiedKeys
+import com.cinemind.core.domain.editing.KeyframeCopy
+import com.cinemind.core.domain.editing.SpeedEase
 import com.cinemind.core.domain.editing.CropRect
 import com.cinemind.core.domain.editing.MotionLook
 import com.cinemind.core.domain.editing.MotionPreset
@@ -71,6 +77,9 @@ internal fun FramingSheet(
     onSeek: (offsetUs: Long, exact: Boolean) -> Unit,
     onFraming: (ClipFraming) -> Unit,
     onDismiss: () -> Unit,
+    copied: CopiedKeys = CopiedKeys(),
+    onCopyMotion: () -> Unit = {},
+    onPasteMotion: (all: Boolean) -> Unit = {},
 ) {
     val clip = target.clip
     val framing = remember(clip.framing) { ClipFraming.decode(clip.framing) }
@@ -85,7 +94,7 @@ internal fun FramingSheet(
         when (tab) {
             0 -> CropTab(target, framing, onFraming)
             1 -> RotateTab(clip, framing, playheadOffsetUs, onFraming)
-            else -> MotionTab(clip, framing, playheadOffsetUs, onSeek, onFraming)
+            else -> MotionTab(clip, framing, playheadOffsetUs, onSeek, onFraming, copied, onCopyMotion, onPasteMotion)
         }
         if (!framing.isNone) {
             TextButton(onClick = { onFraming(ClipFraming(volume = framing.volume, muted = framing.muted)) }) { Text("Reset to as filmed") }
@@ -189,11 +198,15 @@ private fun MotionTab(
     playheadOffsetUs: Long,
     onSeek: (Long, Boolean) -> Unit,
     onFraming: (ClipFraming) -> Unit,
+    copied: CopiedKeys,
+    onCopyMotion: () -> Unit,
+    onPasteMotion: (Boolean) -> Unit,
 ) {
     val c = CineMind.colors
     val length = (clip.timelineOutUs - clip.timelineInUs).coerceAtLeast(1)
     var here by remember(clip.id) { mutableLongStateOf(playheadOffsetUs) }
     var animate by remember(clip.id) { mutableStateOf(framing.keys.size >= 2) }
+    var jumps by remember(clip.id) { mutableIntStateOf(0) }
     val sourceHere = sourceAt(clip, here)
     val look = TransformMath.lookAtTimeline(clip, framing, here)
     val keyHere = framing.keys.any { abs(it.sourceUs - sourceHere) <= 100_000 }
@@ -216,11 +229,28 @@ private fun MotionTab(
         })
     }
     if (animate) {
-        KeyframeBar(clip, framing, here, length) { off, exact ->
-            here = off
-            onSeek(off, exact)
+        // The bar keeps its own thumb, so a jump to a keyframe re-creates it at the new spot.
+        androidx.compose.runtime.key(jumps) {
+            KeyframeBar(clip, framing, here, length) { off, exact ->
+                here = off
+                onSeek(off, exact)
+            }
+        }
+        val keyTimes = framing.keys.map { SpeedMath.sourceToTimeline(clip, (it.sourceUs - clip.sourceInUs).coerceAtLeast(0)) }
+        val jump = { forward: Boolean ->
+            KeyframeCopy.neighbour(keyTimes, here, forward, snapUs = 60_000)?.let { off ->
+                here = off.coerceIn(0, length)
+                jumps++
+                onSeek(here, true)
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { jump(false) }, enabled = KeyframeCopy.neighbour(keyTimes, here, false, 60_000) != null) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous keyframe")
+            }
+            IconButton(onClick = { jump(true) }, enabled = KeyframeCopy.neighbour(keyTimes, here, true, 60_000) != null) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Next keyframe")
+            }
             Text(
                 (if (keyHere) "Keyframe at " else "Playhead at ") + formatShortTime(here),
                 style = MaterialTheme.typography.bodySmall,
@@ -233,6 +263,24 @@ private fun MotionTab(
                 TextButton(onClick = { set(look) }) { Text("Add keyframe") }
             }
         }
+        val keyAt = KeyframeCopy.keyNear(framing, sourceHere)
+        if (keyAt != null && framing.keys.lastOrNull() != keyAt) {
+            Text("Movement to the next keyframe", style = MaterialTheme.typography.labelLarge, color = c.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SpeedEase.entries.forEach { e ->
+                    FramePill(e.label, keyAt.ease == e) { onFraming(KeyframeCopy.setEaseNear(framing, sourceHere, e)) }
+                }
+            }
+            Spacer(Modifier.height(Spacing.s))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            if (framing.keys.size >= 2) FramePill("Copy motion", false, onCopyMotion)
+            if (copied.hasMotion) {
+                FramePill("Paste", false) { onPasteMotion(false) }
+                FramePill("Paste to all clips", false) { onPasteMotion(true) }
+            }
+        }
+        Spacer(Modifier.height(Spacing.s))
     }
     LookSlider("Left ↔ right", look.x, -1f..1f, "%.2f") { set(look.copy(x = it)) }
     LookSlider("Up ↕ down", look.y, -1f..1f, "%.2f") { set(look.copy(y = it)) }
