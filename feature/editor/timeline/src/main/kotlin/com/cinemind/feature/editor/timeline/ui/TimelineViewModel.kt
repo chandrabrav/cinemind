@@ -846,12 +846,12 @@ class TimelineViewModel @Inject constructor(
             Toast.makeText(appContext, "3D zoom works on photos", Toast.LENGTH_SHORT).show()
             return
         }
-        val apply = {
+        val applyZoom = {
             val now = history?.present?.firstOrNull { it.id == clip.id }
             if (now != null) setFraming(clip.id, com.cinemind.core.domain.editing.ClipFraming.decode(now.framing).copy(depth3d = strength.coerceIn(0f, 1f)))
         }
         if (strength <= 0f || com.cinemind.feature.export.engine.DepthStore.existing(appContext, asset.id) != null) {
-            apply()
+            applyZoom()
             return
         }
         runTool("3D zoom") {
@@ -869,7 +869,7 @@ class TimelineViewModel @Inject constructor(
                 depth.recycle()
                 if (!tmp.renameTo(target)) { target.delete(); tmp.renameTo(target) }
             }
-            apply()
+            applyZoom()
         }
     }
 

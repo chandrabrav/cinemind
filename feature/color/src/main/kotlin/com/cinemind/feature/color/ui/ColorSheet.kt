@@ -468,7 +468,7 @@ private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
                     var best = -1
                     var bestD = 48.dp.toPx()
                     points.forEachIndexed { i, (x, y) ->
-                        val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                        val d = kotlin.math.hypot((x * size.width - o.x).toDouble(), ((1f - y) * size.height - o.y).toDouble()).toFloat()
                         if (d < bestD) { bestD = d; best = i }
                     }
                     return best
@@ -492,7 +492,7 @@ private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
                         var best = -1
                         var bestD = 48.dp.toPx()
                         points.forEachIndexed { i, (x, y) ->
-                            val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                            val d = kotlin.math.hypot((x * size.width - o.x).toDouble(), ((1f - y) * size.height - o.y).toDouble()).toFloat()
                             if (d < bestD) { bestD = d; best = i }
                         }
                         drag = best
