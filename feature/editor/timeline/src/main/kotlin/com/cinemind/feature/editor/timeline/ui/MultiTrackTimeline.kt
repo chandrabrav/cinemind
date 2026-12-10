@@ -228,6 +228,7 @@ internal fun MultiTrackTimeline(
             val noTitles = layers.none { it is com.cinemind.core.domain.text.LayerEntry.Title }
             LaneGutter(
                 fitIcon = if (selected != null) Icons.Default.CenterFocusStrong else Icons.Default.FitScreen,
+                fitLabel = if (selected != null) "Zoom to selected clip" else "Zoom to fit the whole video",
                 onFit = { if (selected != null) fit(selected.timelineInUs, selected.timelineOutUs) else fit(0, totalUs) },
                 hasVoice = voiceClips.isNotEmpty(),
                 sfxLanes = sfxLanes,
@@ -1027,6 +1028,7 @@ private fun Playhead(xPx: Float, onDrag: (Float) -> Unit = {}, onDragEnd: () -> 
 @Composable
 private fun LaneGutter(
     fitIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    fitLabel: String,
     onFit: () -> Unit,
     hasVoice: Boolean,
     sfxLanes: Int,
@@ -1044,7 +1046,7 @@ private fun LaneGutter(
     onSound: () -> Unit,
 ) {
     Column(Modifier.width(GUTTER)) {
-        GutterButton(fitIcon, "Zoom to fit", RULER + Spacing.xs, add = false, onClick = onFit)
+        GutterButton(fitIcon, fitLabel, RULER + Spacing.xs, add = false, onClick = onFit)
         GutterButton(Icons.Default.MusicNote, "Add or change music", MUSIC_LANE, onClick = onMusic)
         Spacer(Modifier.height(LANE_GAP))
         if (hasVoice) {

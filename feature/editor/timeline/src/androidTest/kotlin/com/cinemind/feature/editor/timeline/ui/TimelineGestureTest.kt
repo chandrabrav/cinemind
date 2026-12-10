@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -104,15 +105,22 @@ class TimelineGestureTest {
     }
 
     @Test
-    fun newProjectShowsOnlyMusicAndVideo() {
+    fun newProjectShowsTapToAddLanes() {
         show()
-        compose.onNodeWithText("Music").assertExists()
-        compose.onNodeWithText("Video").assertExists()
-        listOf("Voice", "Sounds", "Captions", "Text", "Sticker", "Overlay").forEach {
-            compose.onNodeWithText(it).assertDoesNotExist()
+        // Empty lanes invite adding music, text and an overlay; each lane has its icon at the left.
+        compose.onNodeWithText("Tap to add music").assertExists()
+        compose.onNodeWithText("Tap to add text or stickers").assertExists()
+        compose.onNodeWithText("Tap to add sticker photo or video overlay").assertExists()
+        compose.onNodeWithContentDescription("Add or change music").assertExists()
+        compose.onNodeWithContentDescription("Add clips").assertExists()
+        listOf("Record a voiceover", "Add a sound effect", "Captions").forEach {
+            compose.onNodeWithContentDescription(it).assertDoesNotExist()
         }
         // Music sits above the video.
-        assertTrue(compose.onNodeWithText("Music").getUnclippedBoundsInRoot().top < compose.onNodeWithText("Video").getUnclippedBoundsInRoot().top)
+        assertTrue(
+            compose.onNodeWithContentDescription("Add or change music").getUnclippedBoundsInRoot().top <
+                compose.onNodeWithContentDescription("Add clips").getUnclippedBoundsInRoot().top,
+        )
     }
 
     @Test
@@ -122,7 +130,8 @@ class TimelineGestureTest {
         val layers = com.cinemind.core.domain.text.LayerStack.entries(listOf(a, b), com.cinemind.core.domain.text.LayerOrder(), false, false)
             .filter { it != com.cinemind.core.domain.text.LayerEntry.MainVideo }
         show(layers, listOf(a, b))
-        compose.onAllNodesWithText("Text").assertCountEquals(2)
+        compose.onAllNodesWithContentDescription("Add text or stickers").assertCountEquals(2)
+        compose.onNodeWithText("Tap to add text or stickers").assertDoesNotExist()
         // Front-most title is the upper lane.
         assertTrue(compose.onNodeWithText("Front").getUnclippedBoundsInRoot().top < compose.onNodeWithText("Back").getUnclippedBoundsInRoot().top)
         // Long-press "Back" and drag it straight up one lane: one move of one step to the front, no time change.
