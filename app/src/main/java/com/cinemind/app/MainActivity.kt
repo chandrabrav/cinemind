@@ -69,6 +69,7 @@ private object Routes {
     const val TELEPROMPTER = "teleprompter"
     const val TEMPLATES = "templates"
     const val CLOUD_AI = "cloud_ai"
+    const val AUTOCUT = "autocut"
     fun editor(projectId: String) = "editor/$projectId"
     fun brief(projectId: String) = "brief/$projectId"
     fun export(projectId: String) = "export/$projectId"
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
                         Routes.TELEPROMPTER -> "Teleprompter"
                         Routes.TEMPLATES -> "Templates"
                         Routes.CLOUD_AI -> "AI models"
+                        Routes.AUTOCUT -> "AutoCut"
                         else -> com.cinemind.feature.settings.ui.Branding.APP_NAME
                     }
 
@@ -195,6 +197,12 @@ fun CineMindNavHost(
                 onOpenProject = { id -> navController.navigate(Routes.editor(id)) },
                 onTeleprompter = { navController.navigate(Routes.TELEPROMPTER) },
                 onTemplates = { navController.navigate(Routes.TEMPLATES) },
+                onAutoCut = { navController.navigate(Routes.AUTOCUT) },
+            )
+        }
+        composable(Routes.AUTOCUT) {
+            com.cinemind.feature.editor.timeline.autocut.AutoCutScreen(
+                onProjectCreated = { id -> navController.navigate(Routes.editor(id)) { popUpTo(Routes.HOME) } },
             )
         }
         composable(Routes.MEDIA_LIBRARY) {

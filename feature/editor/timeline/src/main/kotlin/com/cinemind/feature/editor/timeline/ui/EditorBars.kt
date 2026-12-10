@@ -73,7 +73,7 @@ import com.cinemind.feature.editor.timeline.preview.PreviewState
 import kotlinx.coroutines.delay
 
 /** One button on a bottom bar. */
-internal class EditorAction(val icon: ImageVector, val label: String, val enabled: Boolean = true, val onClick: () -> Unit)
+internal class EditorAction(val icon: ImageVector, val label: String, val enabled: Boolean = true, val dividerBefore: Boolean = false, val onClick: () -> Unit)
 
 /**
  * The editor's single bottom bar. With nothing selected it shows the main tools; with a clip,
@@ -86,7 +86,11 @@ internal fun EditorBottomBar(title: String?, actions: List<EditorAction>, onClos
     val shape = RoundedCornerShape(Radius.xl)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        // The main tools sit flat on the editor; an item's own actions get a card.
+        modifier = if (onClose == null) Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.xs)
+        else Modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.s, vertical = Spacing.xs)
             .clip(shape)
@@ -110,7 +114,10 @@ internal fun EditorBottomBar(title: String?, actions: List<EditorAction>, onClos
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.xs),
         ) {
-            actions.forEach { a -> ToolButton(a.icon, a.label, onClick = a.onClick, enabled = a.enabled, minWidth = 64.dp) }
+            actions.forEach { a ->
+                if (a.dividerBefore) Box(Modifier.padding(horizontal = Spacing.xxs).size(width = 1.dp, height = 36.dp).background(c.hairline))
+                ToolButton(a.icon, a.label, onClick = a.onClick, enabled = a.enabled, minWidth = 64.dp)
+            }
         }
     }
 }

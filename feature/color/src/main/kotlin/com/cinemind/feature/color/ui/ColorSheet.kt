@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -468,7 +469,7 @@ private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
                     var best = -1
                     var bestD = 48.dp.toPx()
                     points.forEachIndexed { i, (x, y) ->
-                        val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                        val d = kotlin.math.hypot((x * size.width - o.x).toDouble(), ((1f - y) * size.height - o.y).toDouble()).toFloat()
                         if (d < bestD) { bestD = d; best = i }
                     }
                     return best
@@ -487,12 +488,12 @@ private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
                 )
             }
             .pointerInput(channel, saved) {
-                androidx.compose.foundation.gestures.detectDragGestures(
+                detectDragGestures(
                     onDragStart = { o ->
                         var best = -1
                         var bestD = 48.dp.toPx()
                         points.forEachIndexed { i, (x, y) ->
-                            val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                            val d = kotlin.math.hypot((x * size.width - o.x).toDouble(), ((1f - y) * size.height - o.y).toDouble()).toFloat()
                             if (d < bestD) { bestD = d; best = i }
                         }
                         drag = best

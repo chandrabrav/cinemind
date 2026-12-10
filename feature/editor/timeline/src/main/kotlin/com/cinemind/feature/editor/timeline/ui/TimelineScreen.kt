@@ -1,5 +1,9 @@
 package com.cinemind.feature.editor.timeline.ui
 
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
@@ -343,24 +347,26 @@ fun TimelineScreen(
             )
 
             if (!fullscreen) {
+                // Clip starts (and the end), for the previous / next buttons.
+                val bounds = clips.map { it.clip.timelineInUs } + totalUs
                 PlaybackBar(
                     state = preview,
                     fps = fps,
                     enabled = clips.isNotEmpty(),
-                    muted = editor.previewMuted,
-                    volume = editor.previewVolume,
                     onTogglePlay = viewModel::togglePlayPause,
-                    onReplay = viewModel::replayFromStart,
-                    onToggleMute = viewModel::togglePreviewMute,
-                    onVolume = viewModel::setPreviewVolume,
-                    onFullscreen = { fullscreen = true; controlsVisible = true },
-                    clipFill = clips.firstOrNull { it.clip.id == editor.selectedClipId }?.let { com.cinemind.core.domain.editing.ClipFraming.decode(it.clip.framing).fill },
-                    onFit = { viewModel.setSelectedFill(false) },
-                    onFill = { viewModel.setSelectedFill(true) },
-                    onResetFraming = viewModel::resetSelectedFraming,
+                    onPrev = { viewModel.scrubFinished(bounds.filter { it < preview.positionUs - 150_000 }.maxOrNull() ?: 0L) },
+                    onNext = { bounds.filter { it > preview.positionUs + 1_000 }.minOrNull()?.let(viewModel::scrubFinished) },
+                    canUndo = editor.canUndo,
+                    canRedo = editor.canRedo,
+                    onUndo = viewModel::undo,
+                    onRedo = viewModel::redo,
                 )
 
-                // Speaker button at the left of the timeline: the picked clip's (or the music's) sound.
+                // Speaker at the left of the video lane: the picked clip's (or the music's) sound.
+                val soundClip = selected
+                val soundMuted: Boolean? = if (soundClip != null || (musicPicked && editor.music != null)) {
+                    soundClip?.let { com.cinemind.core.domain.editing.ClipFraming.decode(it.clip.framing).muted } ?: (editor.music?.settings?.muted == true)
+                } else null
                 Box(Modifier.fillMaxWidth()) {
                 MultiTrackTimeline(
                     clips = clips,
@@ -422,28 +428,10 @@ fun TimelineScreen(
                     selectedTextId = editor.selectedTextId,
                     onTextTap = viewModel::selectText,
                     onAddText = { showAddText = true },
+                    onAddClips = { addMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    soundMuted = soundMuted,
+                    onSound = { showSound = true },
                 )
-                val soundClip = selected
-                val showSpeaker = soundClip != null || (musicPicked && editor.music != null)
-                if (showSpeaker) {
-                    val silent = soundClip?.let { com.cinemind.core.domain.editing.ClipFraming.decode(it.clip.framing).muted } ?: (editor.music?.settings?.muted == true)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = Spacing.xs)
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(CineMind.colors.surface.copy(alpha = 0.92f))
-                            .clickable(role = Role.Button, onClick = hapticClick(onClick = { showSound = true })),
-                    ) {
-                        Icon(
-                            if (silent) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (soundClip != null) "Sound of this clip" else "Music sound",
-                            tint = if (silent) CineMind.colors.danger else CineMind.colors.accent,
-                        )
-                    }
-                }
                 }
 
                 // One bottom bar: the selected item's actions, or the main tools.
@@ -456,6 +444,8 @@ fun TimelineScreen(
                             EditorAction(Icons.Default.ContentCut, "Split") { viewModel.splitSelectedAtPlayhead() },
                             EditorAction(Icons.Default.Speed, "Speed") { showSpeed = true },
                             EditorAction(Icons.Default.Crop, "Crop & move") { showFraming = true },
+                            if (com.cinemind.core.domain.editing.ClipFraming.decode(selected.clip.framing).fill) EditorAction(Icons.Default.FitScreen, "Fit") { viewModel.setSelectedFill(false) }
+                            else EditorAction(Icons.Default.Fullscreen, "Fill") { viewModel.setSelectedFill(true) },
                             EditorAction(Icons.Default.Gradient, "Mask") { showClipMask = true },
                             EditorAction(Icons.Default.CenterFocusStrong, "Auto reframe", enabled = aiWorking == null) { viewModel.autoReframeSelected() },
                             EditorAction(Icons.Default.AutoAwesome, "AI upscale", enabled = selected.asset?.isImage == true && aiWorking == null) { viewModel.upscaleSelected() },
@@ -582,15 +572,19 @@ fun TimelineScreen(
                             null -> EditorBottomBar(
                                 title = null,
                                 actions = listOf(
-                                    EditorAction(Icons.Default.ContentCut, "Edit") { toolCategory = ToolCategory.EDIT },
-                                    EditorAction(Icons.Default.MusicNote, "Audio", enabled = has) { toolCategory = ToolCategory.AUDIO },
+                                    EditorAction(Icons.Default.AddPhotoAlternate, "Add clips") { addClips() },
+                                    EditorAction(Icons.Default.Palette, "Filter", enabled = has) { showColor = true },
+                                    EditorAction(Icons.Default.Tune, "Trim", enabled = has) { atPlayhead { adjustOpen = true } },
+                                    EditorAction(Icons.Default.ContentCut, "Split", enabled = has) { atPlayhead { viewModel.splitSelectedAtPlayhead() } },
+                                    EditorAction(Icons.Default.Speed, "Speed", enabled = has) { atPlayhead { showSpeed = true } },
+                                    EditorAction(Icons.Default.Animation, "Transition", enabled = has) { showTransitions = true },
                                     EditorAction(Icons.Default.TextFields, "Text", enabled = has) { toolCategory = ToolCategory.TEXT },
+                                    EditorAction(Icons.Default.MusicNote, "Audio", enabled = has) { toolCategory = ToolCategory.AUDIO },
                                     EditorAction(Icons.Default.ClosedCaption, "Captions", enabled = has) { showCaptions = true },
                                     EditorAction(Icons.Default.PictureInPicture, "Overlay", enabled = has) { toolCategory = ToolCategory.OVERLAY },
-                                    EditorAction(Icons.Default.Palette, "Colour", enabled = has) { showColor = true },
-                                    EditorAction(Icons.Default.Speed, "Speed", enabled = has) { atPlayhead { showSpeed = true } },
-                                    EditorAction(Icons.Default.Animation, "Transitions", enabled = has) { showTransitions = true },
-                                    EditorAction(Icons.Default.AutoAwesome, "AI", enabled = has) { toolCategory = ToolCategory.AI },
+                                    EditorAction(Icons.Default.AutoAwesome, "AI Edit", enabled = has, dividerBefore = true) { toolCategory = ToolCategory.AI },
+                                    EditorAction(Icons.Default.PersonRemove, "Cutout", enabled = has) { showCutout = true },
+                                    EditorAction(Icons.Default.MoreHoriz, "More", enabled = has) { toolCategory = ToolCategory.EDIT },
                                 ),
                             )
                         }
@@ -998,29 +992,13 @@ private fun EditorHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = project?.name ?: "Editor",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = c.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            project?.let {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(it.aspectRatio)
-                }
-            }
+            project?.let { Text(it.aspectRatio, style = MaterialTheme.typography.labelSmall, color = c.textTertiary) }
         }
-        if (clipCount > 0) {
-            IconButton(onClick = hapticClick(onClick = onAssistant)) {
-                Icon(androidx.compose.material.icons.Icons.Default.AutoAwesome, contentDescription = "Assistant", tint = c.accent)
-            }
-        }
-        IconButton(onClick = hapticClick(onClick = onUndo), enabled = canUndo) {
-            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (canUndo) c.textPrimary else c.textTertiary.copy(alpha = 0.4f))
-        }
-        IconButton(onClick = hapticClick(onClick = onRedo), enabled = canRedo) {
-            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (canRedo) c.textPrimary else c.textTertiary.copy(alpha = 0.4f))
-        }
-        // Always reachable, even when the tools bar scrolls on narrow phones.
         if (onExport != null && clipCount > 0) {
             com.cinemind.core.ui.components.Pill(text = "Export", selected = true, onClick = onExport)
         }
@@ -1152,78 +1130,47 @@ private fun PlaybackBar(
     state: PreviewState,
     fps: Int,
     enabled: Boolean,
-    muted: Boolean,
-    volume: Float,
     onTogglePlay: () -> Unit,
-    onReplay: () -> Unit,
-    onToggleMute: () -> Unit,
-    onVolume: (Float) -> Unit,
-    onFullscreen: () -> Unit,
-    /** The selected clip fills the frame (null = no clip selected: show the volume instead). */
-    clipFill: Boolean? = null,
-    onFit: () -> Unit = {},
-    onFill: () -> Unit = {},
-    onResetFraming: () -> Unit = {},
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
 ) {
     val c = CineMind.colors
-    val interaction = remember { MutableInteractionSource() }
+    // Time · previous / play / next · undo, redo: one quiet row between the picture and the timeline.
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Spacing.gutter, vertical = Spacing.xs),
+            .padding(horizontal = Spacing.s),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(44.dp)
-                .pressScale(interaction, 0.9f)
-                .clip(CircleShape)
-                .background(c.accent)
-                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = hapticClick(HapticFeedbackType.LongPress, onTogglePlay)),
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(start = Spacing.xs)) {
+            Text(formatTimecode(state.positionUs, fps), color = c.textPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+            Text(" / " + formatTimecode(state.durationUs, fps), color = c.textTertiary, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = hapticClick(onClick = onPrev), enabled = enabled) {
+            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous clip", tint = c.textPrimary)
+        }
+        IconButton(onClick = hapticClick(HapticFeedbackType.LongPress, onTogglePlay), enabled = enabled, modifier = Modifier.size(52.dp)) {
             Icon(
                 imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                 contentDescription = if (state.isPlaying) "Pause" else "Play",
-                tint = c.onAccent,
+                tint = c.textPrimary,
+                modifier = Modifier.size(34.dp),
             )
         }
-        IconButton(onClick = hapticClick(onClick = onReplay), enabled = enabled) {
-            Icon(Icons.Default.Replay, contentDescription = "Back to the start and play", tint = c.textSecondary)
+        IconButton(onClick = hapticClick(onClick = onNext), enabled = enabled) {
+            Icon(Icons.Default.SkipNext, contentDescription = "Next clip", tint = c.textPrimary)
         }
-        Text(
-            "${formatTimecode(state.positionUs, fps)} / ${formatTimecode(state.durationUs, fps)}",
-            color = c.textPrimary,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
-        if (clipFill != null) {
-            // Quick framing for the selected clip, right under the picture.
-            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Spacing.xxs)) {
-                com.cinemind.core.ui.components.Pill(text = "Fit", selected = !clipFill, onClick = onFit)
-                com.cinemind.core.ui.components.Pill(text = "Fill", selected = clipFill, onClick = onFill)
-                com.cinemind.core.ui.components.Pill(text = "Reset", selected = false, onClick = onResetFraming)
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End, modifier = Modifier.weight(1f)) {
+            IconButton(onClick = hapticClick(onClick = onUndo), enabled = canUndo) {
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (canUndo) c.textPrimary else c.textTertiary.copy(alpha = 0.4f))
             }
-        } else {
-        IconButton(onClick = onToggleMute) {
-            Icon(
-                if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = if (muted) "Unmute preview" else "Mute preview",
-                tint = c.textSecondary,
-            )
-        }
-        androidx.compose.material3.Slider(
-            value = if (muted) 0f else volume,
-            onValueChange = onVolume,
-            colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.surfaceSunken),
-            modifier = Modifier
-                .width(84.dp)
-                .semantics { contentDescription = "Preview volume" },
-        )
-        }
-        IconButton(onClick = hapticClick(onClick = onFullscreen), enabled = enabled) {
-            Icon(Icons.Default.Fullscreen, contentDescription = "Full screen preview", tint = c.textSecondary)
+            IconButton(onClick = hapticClick(onClick = onRedo), enabled = canRedo) {
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (canRedo) c.textPrimary else c.textTertiary.copy(alpha = 0.4f))
+            }
         }
     }
 }
