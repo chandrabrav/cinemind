@@ -1689,12 +1689,23 @@ class TimelineViewModel @Inject constructor(
         OverlayEditing.trim(clips, c.id, c.timelineInUs + startDeltaUs, c.timelineOutUs + endDeltaUs, src, mainLengthUs())
     }
 
-    /** Green screen / mask of the selected overlay (one undo step). */
-    fun setOverlayKeyMask(chroma: com.cinemind.core.domain.editing.ChromaKey?, mask: com.cinemind.core.domain.editing.MaskShape, feather: Float) = editOverlay { clips, c ->
+    /** Green screen, mask and blend of the selected overlay (one undo step). */
+    fun setOverlayKeyMask(framing: com.cinemind.core.domain.editing.ClipFraming) = editOverlay { clips, c ->
         clips.map {
             if (it.id != c.id) it
-            else it.copy(framing = com.cinemind.core.domain.editing.ClipFraming.decode(it.framing).copy(chroma = chroma, mask = mask, maskFeather = feather.coerceIn(0f, 0.3f)).encode())
+            else {
+                val now = com.cinemind.core.domain.editing.ClipFraming.decode(it.framing)
+                it.copy(framing = now.copy(chroma = framing.chroma, mask = framing.mask, maskFeather = framing.maskFeather.coerceIn(0f, 0.3f), maskPlace = framing.maskPlace, blend = framing.blend).encode())
+            }
         }
+    }
+
+    /** Mask of the selected main-track clip (one undo step). */
+    fun setSelectedClipMask(framing: com.cinemind.core.domain.editing.ClipFraming) {
+        val id = _editor.value.selectedClipId ?: return
+        val clip = history?.present?.firstOrNull { it.id == id } ?: return
+        val now = com.cinemind.core.domain.editing.ClipFraming.decode(clip.framing)
+        setFraming(id, now.copy(mask = framing.mask, maskFeather = framing.maskFeather.coerceIn(0f, 0.3f), maskPlace = framing.maskPlace))
     }
 
     fun setOverlayTransform(x: Float, y: Float, scale: Float, rotation: Float, opacity: Float) = editOverlay { clips, c ->

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Gradient
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ContentCopy
@@ -245,6 +246,7 @@ fun TimelineScreen(
     var textBounds by remember { mutableStateOf<Map<String, android.graphics.RectF>>(emptyMap()) }
     var showAudio by remember { mutableStateOf(false) }
     var keyMaskSheet by remember { mutableStateOf<Boolean?>(null) }
+    var showClipMask by remember { mutableStateOf(false) }
     var showMusicIdeas by remember { mutableStateOf(false) }
     var showTts by remember { mutableStateOf(false) }
     var showAssistant by remember { mutableStateOf(false) }
@@ -449,6 +451,7 @@ fun TimelineScreen(
                             EditorAction(Icons.Default.ContentCut, "Split") { viewModel.splitSelectedAtPlayhead() },
                             EditorAction(Icons.Default.Speed, "Speed") { showSpeed = true },
                             EditorAction(Icons.Default.Crop, "Crop & move") { showFraming = true },
+                            EditorAction(Icons.Default.Gradient, "Mask") { showClipMask = true },
                             EditorAction(Icons.Default.Palette, "Colour") { showColor = true },
                             EditorAction(Icons.Default.Animation, "Transition") { adjustOpen = true },
                             EditorAction(Icons.Default.AcUnit, "Freeze", enabled = selected.asset?.isVideo == true) { viewModel.freezeFrameAtPlayhead() },
@@ -464,7 +467,7 @@ fun TimelineScreen(
                         actions = listOf(
                             EditorAction(Icons.Default.Tune, "Adjust") { adjustOpen = true },
                             EditorAction(Icons.Default.Wallpaper, "Green screen") { keyMaskSheet = false },
-                            EditorAction(Icons.Default.Crop, "Mask") { keyMaskSheet = true },
+                            EditorAction(Icons.Default.Gradient, "Mask & blend") { keyMaskSheet = true },
                             EditorAction(Icons.Default.PersonRemove, "Cutout") { showCutout = true },
                             EditorAction(Icons.Default.Delete, "Delete") { viewModel.deleteOverlay() },
                         ),
@@ -655,6 +658,17 @@ fun TimelineScreen(
             entries = remember(editor.texts, layerOrder, captionsUi.captions, editor.overlays) { viewModel.layerEntries() },
             onMove = viewModel::moveLayer,
             onDismiss = { showLayers = false },
+        )
+    }
+
+    if (showClipMask) {
+        val sel = selected
+        if (sel == null) LaunchedEffect(Unit) { showClipMask = false } else KeyMaskSheet(
+            framing = com.cinemind.core.domain.editing.ClipFraming.decode(sel.clip.framing),
+            startWithMask = true,
+            onChange = viewModel::setSelectedClipMask,
+            onDismiss = { showClipMask = false },
+            isOverlay = false,
         )
     }
 

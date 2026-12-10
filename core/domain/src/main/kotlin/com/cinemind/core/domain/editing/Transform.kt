@@ -78,6 +78,10 @@ data class ClipFraming(
     val mask: MaskShape = MaskShape.NONE,
     /** Soft edge of the mask, as a fraction of the picture (0..0.3). */
     val maskFeather: Float = 0.04f,
+    /** Where the mask sits: moved, sized, turned, or flipped inside-out. */
+    val maskPlace: MaskPlace = MaskPlace(),
+    /** How an overlay mixes with what is under it. */
+    val blend: OverlayBlend = OverlayBlend.NORMAL,
     /** Effect around the AI-cut-out subject. */
     val subject: SubjectLook = SubjectLook.NONE,
     /** This clip's own sound level, 0..2 (1 = as recorded). Sound, not picture: not part of [isNone]. */
@@ -87,8 +91,8 @@ data class ClipFraming(
 ) {
     /** The gain this clip's sound is played at. */
     val gain: Float get() = if (muted) 0f else volume.coerceIn(0f, 2f)
-    val isNone: Boolean get() = crop.isNone && quarterTurns % 4 == 0 && !flipH && !flipV && !fill && keys.all { it.isIdentity } && chroma == null && mask == MaskShape.NONE && subject == SubjectLook.NONE
-    val hasKeyOrMask: Boolean get() = chroma != null || mask != MaskShape.NONE
+    val isNone: Boolean get() = crop.isNone && quarterTurns % 4 == 0 && !flipH && !flipV && !fill && keys.all { it.isIdentity } && chroma == null && mask == MaskShape.NONE && subject == SubjectLook.NONE && blend == OverlayBlend.NORMAL
+    val hasKeyOrMask: Boolean get() = chroma != null || mask != MaskShape.NONE || blend != OverlayBlend.NORMAL
     val hasMotion: Boolean get() = keys.size >= 2 && keys.zipWithNext().any { (a, b) -> !a.sameLook(b) }
 
     fun encode(): String {
@@ -102,7 +106,11 @@ data class ClipFraming(
         if (flipH || flipV) parts += "flip=" + (if (flipH) "h" else "") + (if (flipV) "v" else "")
         if (fill) parts += "fill=1"
         chroma?.let { parts += String.format(Locale.ROOT, "chroma=%08x,%.3f,%.3f", it.color, it.strength, it.softness) }
-        if (mask != MaskShape.NONE) parts += String.format(Locale.ROOT, "mask=%s,%.3f", mask.name, maskFeather)
+        if (mask != MaskShape.NONE) {
+            parts += String.format(Locale.ROOT, "mask=%s,%.3f", mask.name, maskFeather) +
+                (if (maskPlace.isDefault) "" else String.format(Locale.ROOT, ",%.3f,%.3f,%.3f,%.1f,%d", maskPlace.x, maskPlace.y, maskPlace.size, maskPlace.angle, if (maskPlace.invert) 1 else 0))
+        }
+        if (blend != OverlayBlend.NORMAL) parts += "blend=${blend.name}"
         if (subject != SubjectLook.NONE) parts += "subj=${subject.name}"
         if (keys.isNotEmpty()) {
             parts += "keys=" + keys.sortedBy { it.sourceUs }.joinToString("|") {
@@ -127,6 +135,7 @@ data class ClipFraming(
                         f = f.copy(crop = CropRect(it[0], it[1], it[2], it[3]).clamped())
                     }
                     "subj" -> f = f.copy(subject = SubjectLook.from(v))
+                    "blend" -> f = f.copy(blend = OverlayBlend.entries.firstOrNull { it.name == v } ?: OverlayBlend.NORMAL)
                     "turn" -> f = f.copy(quarterTurns = (v.toIntOrNull() ?: 0).mod(4))
                     "flip" -> f = f.copy(flipH = 'h' in v, flipV = 'v' in v)
                     "fill" -> f = f.copy(fill = v == "1")
@@ -141,6 +150,13 @@ data class ClipFraming(
                         f = f.copy(
                             mask = MaskShape.entries.firstOrNull { it.name == p.getOrNull(0) } ?: MaskShape.NONE,
                             maskFeather = (p.getOrNull(1)?.toFloatOrNull() ?: 0.04f).coerceIn(0f, 0.3f),
+                            maskPlace = MaskPlace(
+                                x = (p.getOrNull(2)?.toFloatOrNull() ?: 0f).coerceIn(-1.5f, 1.5f),
+                                y = (p.getOrNull(3)?.toFloatOrNull() ?: 0f).coerceIn(-1.5f, 1.5f),
+                                size = (p.getOrNull(4)?.toFloatOrNull() ?: 1f).coerceIn(MaskPlace.MIN_SIZE, MaskPlace.MAX_SIZE),
+                                angle = (p.getOrNull(5)?.toFloatOrNull() ?: 0f).coerceIn(-180f, 180f),
+                                invert = p.getOrNull(6) == "1",
+                            ),
                         )
                     }
                 }
@@ -197,7 +213,98 @@ data class ChromaKey(val color: Int = GREEN, val strength: Float = 0.6f, val sof
 }
 
 /** Shapes a picture can be cut to. */
-enum class MaskShape(val label: String) { NONE("None"), CIRCLE("Circle"), ROUNDED("Rounded"), HEART("Heart"), DIAMOND("Diamond") }
+/** Mask shapes. The order is the shader's shape number (KeyMaskEffect): only add new ones at the end. */
+enum class MaskShape(val label: String) {
+    NONE("None"), CIRCLE("Circle"), ROUNDED("Rounded"), HEART("Heart"), DIAMOND("Diamond"),
+    LINEAR("Linear"), MIRROR("Mirror"), RECTANGLE("Rectangle"), STAR("Star"),
+}
+
+/**
+ * Where a mask sits: centre [x]/[y] in half-frames (0 = centred, +x right, +y down), [size] 1 =
+ * fills the frame, [angle] degrees clockwise, [invert] keeps the outside instead of the inside.
+ */
+data class MaskPlace(val x: Float = 0f, val y: Float = 0f, val size: Float = 1f, val angle: Float = 0f, val invert: Boolean = false) {
+    val isDefault get() = this == MaskPlace()
+
+    companion object {
+        const val MIN_SIZE = 0.1f
+        const val MAX_SIZE = 2f
+    }
+}
+
+/**
+ * How an overlay mixes with the picture under it. The compositor only does normal mixing, so
+ * Screen and Multiply work on the overlay itself: Screen lets its dark parts through (light
+ * leaks, fire, sparks on black), Multiply lets its light parts through (ink, paper, shadows on white).
+ */
+enum class OverlayBlend(val label: String, val hint: String) {
+    NORMAL("Normal", "As it is"),
+    SCREEN("Screen", "Black disappears: for light leaks, fire, sparks"),
+    MULTIPLY("Multiply", "White disappears: for ink, paper, shadows"),
+}
+
+/**
+ * The mask maths, matching the shader in KeyMaskEffect, so it can be unit-tested and drawn in
+ * the editor. [px]/[py] are -1..1 across the frame with +y **down**; returns how much of the
+ * pixel is kept (0..1).
+ */
+object MaskMath {
+
+    /** Signed distance to the shape edge in mask space (negative = inside). */
+    fun distance(shape: MaskShape, qx: Float, qy: Float, aspect: Float): Float = when (shape) {
+        MaskShape.NONE -> -1f
+        MaskShape.CIRCLE -> {
+            val sx = kotlin.math.max(aspect, 1f)
+            val sy = kotlin.math.max(1f / aspect, 1f)
+            kotlin.math.sqrt((qx * sx) * (qx * sx) + (qy * sy) * (qy * sy)) - 1f
+        }
+        MaskShape.ROUNDED -> {
+            val r = 0.3f
+            val ax = kotlin.math.abs(qx) - (1f - r)
+            val ay = kotlin.math.abs(qy) - (1f - r)
+            val ox = kotlin.math.max(ax, 0f)
+            val oy = kotlin.math.max(ay, 0f)
+            kotlin.math.sqrt(ox * ox + oy * oy) + kotlin.math.min(kotlin.math.max(ax, ay), 0f) - r
+        }
+        MaskShape.HEART, MaskShape.STAR -> {
+            // Approximated by a circle here (the shader draws the exact outline); fine for tests and thumbnails.
+            kotlin.math.sqrt(qx * qx + qy * qy) - 0.8f
+        }
+        MaskShape.DIAMOND -> (kotlin.math.abs(qx) + kotlin.math.abs(qy) - 1f) * 0.7071f
+        // Keeps everything above the line through the centre.
+        MaskShape.LINEAR -> qy
+        // Keeps a band across the middle, half a frame tall.
+        MaskShape.MIRROR -> kotlin.math.abs(qy) - 0.5f
+        MaskShape.RECTANGLE -> {
+            val ax = kotlin.math.abs(qx) - 0.8f
+            val ay = kotlin.math.abs(qy) - 0.6f
+            val ox = kotlin.math.max(ax, 0f)
+            val oy = kotlin.math.max(ay, 0f)
+            kotlin.math.sqrt(ox * ox + oy * oy) + kotlin.math.min(kotlin.math.max(ax, ay), 0f)
+        }
+    }
+
+    /** Pixel → mask space: undo the move, turn and size. */
+    fun toMask(px: Float, py: Float, place: MaskPlace): Pair<Float, Float> {
+        val dx = px - place.x
+        val dy = py - place.y
+        val a = Math.toRadians(-place.angle.toDouble())
+        val c = kotlin.math.cos(a).toFloat()
+        val s = kotlin.math.sin(a).toFloat()
+        val size = place.size.coerceAtLeast(MaskPlace.MIN_SIZE)
+        return ((dx * c - dy * s) / size) to ((dx * s + dy * c) / size)
+    }
+
+    fun keep(framing: ClipFraming, px: Float, py: Float, aspect: Float = 1f): Float {
+        if (framing.mask == MaskShape.NONE) return 1f
+        val (qx, qy) = toMask(px, py, framing.maskPlace)
+        var d = distance(framing.mask, qx, qy, aspect)
+        if (framing.maskPlace.invert) d = -d
+        val feather = (framing.maskFeather * 2f).coerceAtLeast(0.002f)
+        val t = ((d + feather) / feather).coerceIn(0f, 1f)
+        return 1f - t * t * (3f - 2f * t)
+    }
+}
 
 /**
  * What happens around the person / subject of a clip, using its AI cutout (see feature/export
