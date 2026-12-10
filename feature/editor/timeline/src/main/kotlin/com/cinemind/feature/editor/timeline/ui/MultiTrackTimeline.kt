@@ -1,5 +1,8 @@
 package com.cinemind.feature.editor.timeline.ui
 
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -100,6 +103,8 @@ private val CAPTION_LANE = 30.dp
 private val OVERLAY_LANE = 34.dp
 private val VOICE_LANE = 30.dp
 private val RULER = 24.dp
+/** Fixed column at the left with each lane's icon (tap to add). */
+private val GUTTER = 44.dp
 private val LANE_GAP = 6.dp
 private val LAYER_LANE = 32.dp
 private val MIN_CLIP = 28.dp
@@ -157,6 +162,11 @@ internal fun MultiTrackTimeline(
     layers: List<com.cinemind.core.domain.text.LayerEntry> = emptyList(),
     /** Drag up/down: move the layer with this key by that many places (negative = to the front). */
     onLayerMove: (key: String, steps: Int) -> Unit = { _, _ -> },
+    /** The + next to the video lane. */
+    onAddClips: () -> Unit = {},
+    /** Sound of the picked clip or the music: muted or not (null hides the speaker). */
+    soundMuted: Boolean? = null,
+    onSound: () -> Unit = {},
 ) {
     val c = CineMind.colors
     val density = LocalDensity.current
@@ -177,7 +187,7 @@ internal fun MultiTrackTimeline(
     val layerStepPx = with(density) { (LAYER_LANE + LANE_GAP).toPx() }
 
     BoxWithConstraints(modifier = modifier) {
-        val viewportPx = constraints.maxWidth.toFloat()
+        val viewportPx = constraints.maxWidth.toFloat() - with(density) { GUTTER.toPx() }
         val leadPx = with(density) { Spacing.gutter.toPx() }
         val range = TimelineLayout.zoomRange(totalUs, fps, density.density, viewportPx, leadPx)
         // Keep the zoom valid when the project gets shorter/longer.
@@ -212,23 +222,29 @@ internal fun MultiTrackTimeline(
             }
 
     Column {
-        // Compact header: length, and one button that fits the whole video (or the selected clip).
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = Spacing.gutter, end = Spacing.xs)) {
-            Text(formatDuration(totalUs), style = MaterialTheme.typography.labelLarge, color = c.textPrimary, modifier = Modifier.weight(1f))
-            if (layers.isNotEmpty()) {
-                Text("Hold & drag ↕ to layer · ↔ to move", style = MaterialTheme.typography.labelSmall, color = c.textTertiary, modifier = Modifier.padding(end = Spacing.xs))
-            }
-            IconButton(onClick = hapticClick { if (selected != null) fit(selected.timelineInUs, selected.timelineOutUs) else fit(0, totalUs) }) {
-                Icon(
-                    if (selected != null) Icons.Default.CenterFocusStrong else Icons.Default.FitScreen,
-                    contentDescription = if (selected != null) "Zoom to selected clip" else "Zoom to fit the whole video",
-                    tint = c.textSecondary,
-                )
-            }
-        }
-
         // Tracks scroll vertically when the editor gives the timeline less height than all lanes need.
-        Box(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Row(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            val sfxLanes = sfx.count { it.isNotEmpty() }
+            val noTitles = layers.none { it is com.cinemind.core.domain.text.LayerEntry.Title }
+            LaneGutter(
+                fitIcon = if (selected != null) Icons.Default.CenterFocusStrong else Icons.Default.FitScreen,
+                onFit = { if (selected != null) fit(selected.timelineInUs, selected.timelineOutUs) else fit(0, totalUs) },
+                hasVoice = voiceClips.isNotEmpty(),
+                sfxLanes = sfxLanes,
+                textHint = noTitles,
+                layers = layers,
+                overlayHint = overlays.isEmpty(),
+                onMusic = onMusicTap,
+                onVoice = onAddVoice,
+                onSfx = onAddSfx,
+                onText = onAddText,
+                onCaptions = onCaptionsTap,
+                onOverlay = onAddOverlay,
+                onAddClips = onAddClips,
+                soundMuted = soundMuted,
+                onSound = onSound,
+            )
+            Box(Modifier.weight(1f)) {
             // Trailing room so the end of the timeline can scroll under the playhead.
             val contentPx = leadPx + TimelineLayout.xForUs(totalUs, pps) + viewportPx * 0.6f
             var dragUs by remember { mutableStateOf<Long?>(null) }
@@ -277,7 +293,6 @@ internal fun MultiTrackTimeline(
                             .height(MUSIC_LANE)
                             .background(c.timelineLane),
                     ) {
-                        LaneTag("Music", scroll)
                         MusicBlock(
                             music = music,
                             xPx = leadPx,
@@ -297,7 +312,6 @@ internal fun MultiTrackTimeline(
                                 .height(VOICE_LANE)
                                 .background(c.timelineLane),
                         ) {
-                            LaneTag("Voice", scroll)
                             voiceClips.forEach { v ->
                                 val drag = rememberTimeDrag(v.clip.id, pps, onStart = { onDragSelect(DragKind.VOICE, v.clip.id) }) { d, _ -> onDragMove(DragKind.VOICE, v.clip.id, d) }
                                 VoiceBlock(
@@ -321,7 +335,6 @@ internal fun MultiTrackTimeline(
                                 .height(VOICE_LANE)
                                 .background(c.timelineLane),
                         ) {
-                            LaneTag("Sounds", scroll)
                             lane.forEach { s ->
                                 val drag = rememberTimeDrag(s.clip.id, pps, onStart = { onDragSelect(DragKind.SFX, s.clip.id) }) { d, _ -> onDragMove(DragKind.SFX, s.clip.id, d) }
                                 VoiceBlock(
@@ -337,6 +350,14 @@ internal fun MultiTrackTimeline(
                                     itemFallback = "Sound",
                                 )
                             }
+                        }
+                        Spacer(Modifier.height(LANE_GAP))
+                    }
+
+                    val hintW = (viewportPx - leadPx * 2).coerceAtLeast(1f)
+                    if (layers.none { it is com.cinemind.core.domain.text.LayerEntry.Title }) {
+                        Box(Modifier.fillMaxWidth().height(LAYER_LANE).background(c.timelineLane)) {
+                            TextBlock(layer = null, xPx = leadPx, widthPx = hintW, selected = false, onTap = onAddText)
                         }
                         Spacer(Modifier.height(LANE_GAP))
                     }
@@ -366,7 +387,6 @@ internal fun MultiTrackTimeline(
                             when (entry) {
                                 is com.cinemind.core.domain.text.LayerEntry.Title -> {
                                     val t = entry.layer
-                                    LaneTag(if (t.kindEnum == com.cinemind.core.domain.text.TextKind.STICKER) "Sticker" else "Text", scroll)
                                     val drag = rememberTimeDrag(
                                         t.id, pps,
                                         onStart = { onDragSelect(DragKind.TEXT, t.id) },
@@ -386,7 +406,6 @@ internal fun MultiTrackTimeline(
                                 com.cinemind.core.domain.text.LayerEntry.Captions -> {
                                     // Captions are timed in the captions editor; here they only move in the stack.
                                     val drag = rememberTimeDrag("captions-lane", pps, onStart = {}, onVertical = onV, onVerticalEnd = onVEnd) { _, _ -> }
-                                    LaneTag("Captions", scroll)
                                     captions.forEach { cap ->
                                         CaptionBlock(
                                             caption = cap,
@@ -398,7 +417,6 @@ internal fun MultiTrackTimeline(
                                     }
                                 }
                                 com.cinemind.core.domain.text.LayerEntry.PictureInPicture -> {
-                                    LaneTag("Overlay", scroll)
                                     overlays.forEach { o ->
                                         val drag = rememberTimeDrag(
                                             o.clip.id, pps,
@@ -424,6 +442,13 @@ internal fun MultiTrackTimeline(
                         Spacer(Modifier.height(LANE_GAP))
                     }
 
+                    if (overlays.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(LAYER_LANE).background(c.timelineLane)) {
+                            OverlayBlock(item = null, xPx = leadPx, widthPx = hintW, selected = false, onTap = onAddOverlay)
+                        }
+                        Spacer(Modifier.height(LANE_GAP))
+                    }
+
                     // ── Video: always there, at the bottom of the stack.
                     Box(
                         modifier = Modifier
@@ -431,7 +456,6 @@ internal fun MultiTrackTimeline(
                             .height(VIDEO_LANE)
                             .background(c.timelineLane),
                     ) {
-                        LaneTag("Video", scroll)
                         clips.forEachIndexed { index, item ->
                             val clip = item.clip
                             val drag = rememberTimeDrag(clip.id, pps, onStart = { if (clip.id != selectedClipId) onClipTap(index) }) { _, px ->
@@ -466,6 +490,7 @@ internal fun MultiTrackTimeline(
                         onDragEnd = { dragUs?.let { onSeek(it.coerceIn(0, totalUs)) }; dragUs = null },
                     )
                 }
+            }
             }
         }
     }
@@ -749,7 +774,7 @@ private fun MusicBlock(
         )
         Spacer(Modifier.width(Spacing.xs))
         Text(
-            text = music?.name ?: "Add music",
+            text = music?.name ?: "Tap to add music",
             color = if (music != null) c.clipLabel else c.textTertiary,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
@@ -847,7 +872,7 @@ private fun OverlayBlock(item: PreviewClip?, xPx: Float, widthPx: Float, selecte
         Icon(Icons.Default.PictureInPicture, contentDescription = null, tint = if (item != null) c.clipLabel else c.textTertiary, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(Spacing.xs))
         Text(
-            text = if (item == null) "Add overlay" else (item.asset?.displayName?.ifEmpty { null } ?: "Overlay"),
+            text = if (item == null) "Tap to add sticker photo or video overlay" else (item.asset?.displayName?.ifEmpty { null } ?: "Overlay"),
             color = if (item != null) c.clipLabel else c.textTertiary,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
@@ -939,7 +964,7 @@ private fun TextBlock(layer: com.cinemind.core.domain.text.TextLayer?, xPx: Floa
             Spacer(Modifier.width(Spacing.xs))
         }
         Text(
-            text = layer?.text?.replace('\n', ' ') ?: "Add text or stickers",
+            text = layer?.text?.replace('\n', ' ') ?: "Tap to add text or stickers",
             color = if (layer != null) c.onAccent else c.textTertiary,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
@@ -995,5 +1020,101 @@ private fun Playhead(xPx: Float, onDrag: (Float) -> Unit = {}, onDragEnd: () -> 
                 .fillMaxHeight()
                 .background(c.playhead),
         )
+    }
+}
+
+/** The lane icons at the left, one per lane and level with it; each adds to (or opens) its lane. */
+@Composable
+private fun LaneGutter(
+    fitIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onFit: () -> Unit,
+    hasVoice: Boolean,
+    sfxLanes: Int,
+    textHint: Boolean,
+    layers: List<com.cinemind.core.domain.text.LayerEntry>,
+    overlayHint: Boolean,
+    onMusic: () -> Unit,
+    onVoice: () -> Unit,
+    onSfx: () -> Unit,
+    onText: () -> Unit,
+    onCaptions: () -> Unit,
+    onOverlay: () -> Unit,
+    onAddClips: () -> Unit,
+    soundMuted: Boolean?,
+    onSound: () -> Unit,
+) {
+    Column(Modifier.width(GUTTER)) {
+        GutterButton(fitIcon, "Zoom to fit", RULER + Spacing.xs, add = false, onClick = onFit)
+        GutterButton(Icons.Default.MusicNote, "Add or change music", MUSIC_LANE, onClick = onMusic)
+        Spacer(Modifier.height(LANE_GAP))
+        if (hasVoice) {
+            GutterButton(Icons.Default.Mic, "Record a voiceover", VOICE_LANE, onClick = onVoice)
+            Spacer(Modifier.height(LANE_GAP))
+        }
+        repeat(sfxLanes) {
+            GutterButton(Icons.Default.GraphicEq, "Add a sound effect", VOICE_LANE, onClick = onSfx)
+            Spacer(Modifier.height(LANE_GAP))
+        }
+        if (textHint) {
+            GutterButton(Icons.Default.TextFields, "Add text or stickers", LAYER_LANE, onClick = onText)
+            Spacer(Modifier.height(LANE_GAP))
+        }
+        layers.forEach { entry ->
+            when (entry) {
+                is com.cinemind.core.domain.text.LayerEntry.Title -> GutterButton(Icons.Default.TextFields, "Add text or stickers", LAYER_LANE, onClick = onText)
+                com.cinemind.core.domain.text.LayerEntry.Captions -> GutterButton(Icons.Default.ClosedCaption, "Captions", LAYER_LANE, add = false, onClick = onCaptions)
+                com.cinemind.core.domain.text.LayerEntry.PictureInPicture -> GutterButton(Icons.Default.PictureInPicture, "Add an overlay", LAYER_LANE, onClick = onOverlay)
+                com.cinemind.core.domain.text.LayerEntry.MainVideo -> Unit
+            }
+            if (entry != com.cinemind.core.domain.text.LayerEntry.MainVideo) Spacer(Modifier.height(LANE_GAP))
+        }
+        if (overlayHint) {
+            GutterButton(Icons.Default.PictureInPicture, "Add an overlay", LAYER_LANE, onClick = onOverlay)
+            Spacer(Modifier.height(LANE_GAP))
+        }
+        Column(Modifier.height(VIDEO_LANE)) {
+            GutterButton(Icons.Default.Movie, "Add clips", VIDEO_LANE / 2, onClick = onAddClips)
+            if (soundMuted != null) {
+                GutterButton(
+                    if (soundMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    "Sound",
+                    VIDEO_LANE / 2,
+                    add = false,
+                    tint = if (soundMuted) CineMind.colors.danger else CineMind.colors.accent,
+                    onClick = onSound,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GutterButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    height: androidx.compose.ui.unit.Dp,
+    add: Boolean = true,
+    tint: androidx.compose.ui.graphics.Color = CineMind.colors.textSecondary,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label },
+    ) {
+        Box {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            if (add) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = null,
+                    tint = CineMind.colors.textPrimary,
+                    modifier = Modifier.size(11.dp).align(Alignment.BottomEnd).offset(x = 5.dp, y = 3.dp),
+                )
+            }
+        }
     }
 }
