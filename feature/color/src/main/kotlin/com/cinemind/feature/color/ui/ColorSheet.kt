@@ -488,7 +488,7 @@ private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
                 )
             }
             .pointerInput(channel, saved) {
-                androidx.compose.foundation.gestures.detectDragGestures(
+                detectDragGestures(
                     onDragStart = { o ->
                         var best = -1
                         var bestD = 48.dp.toPx()
