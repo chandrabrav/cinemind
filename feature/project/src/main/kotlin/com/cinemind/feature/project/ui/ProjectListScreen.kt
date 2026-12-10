@@ -77,6 +77,7 @@ fun ProjectListScreen(
     onOpenProject: (String) -> Unit,
     onTeleprompter: () -> Unit = {},
     onTemplates: () -> Unit = {},
+    onAutoCut: () -> Unit = {},
     viewModel: ProjectListViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,6 +112,7 @@ fun ProjectListScreen(
                     body = "Import videos and photos, describe the reel you want, and CineMind builds an editable project.",
                 ) {
                     GradientButton("New project", onClick = onNewProject, icon = Icons.Default.Add)
+                    androidx.compose.material3.TextButton(onClick = onAutoCut) { Text("⚡ AutoCut: clips + a song, cut on the beat") }
                     androidx.compose.material3.TextButton(onClick = onAiEdit) { Text("✦ AI edit: import and describe the reel") }
                     androidx.compose.material3.TextButton(onClick = onTemplates) { Text("Start from a template") }
                     androidx.compose.material3.TextButton(onClick = onTeleprompter) { Text("Record with the teleprompter") }
@@ -126,6 +128,17 @@ fun ProjectListScreen(
                         )
                     }
                     item { StartRow(onNewProject, onAiEdit) }
+                    item {
+                        HomeToolsRow { tool ->
+                            when (tool) {
+                                HomeTool.AUTOCUT -> onAutoCut()
+                                HomeTool.AI_EDIT -> onAiEdit()
+                                HomeTool.EDIT_PHOTO -> onNewProject()
+                                HomeTool.TEMPLATES -> onTemplates()
+                                HomeTool.TELEPROMPTER -> onTeleprompter()
+                            }
+                        }
+                    }
                     item { CrashCard() }
                     item { BetaCard() }
                     item { TemplatesCard(onTemplates) }
