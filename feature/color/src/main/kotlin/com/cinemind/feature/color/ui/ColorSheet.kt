@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cinemind.core.domain.color.ColorGrade
+import com.cinemind.core.domain.color.CurvePreset
+import com.cinemind.core.domain.color.HslShift
+import com.cinemind.core.domain.color.HueBand
+import com.cinemind.core.domain.color.ToneCurve
+import com.cinemind.core.domain.color.ToneCurves
 import com.cinemind.core.ui.components.ChoicePills
 import com.cinemind.core.ui.components.CineMindSheet
 import com.cinemind.core.ui.components.GlassCard
@@ -83,7 +91,7 @@ import com.cinemind.feature.color.library.LutEntry
 import com.cinemind.feature.color.library.LutSource
 import java.util.Locale
 
-private enum class ColorTab(val label: String) { LOOKS("Looks"), ADJUST("Adjust") }
+private enum class ColorTab(val label: String) { LOOKS("Looks"), ADJUST("Adjust"), HSL("HSL"), CURVES("Curves") }
 
 /**
  * Colour tool: searchable looks (CineMind looks, imported .cube files, the optional film pack) with
@@ -140,6 +148,8 @@ fun ColorSheet(
                     onImport = { importer.launch(arrayOf("*/*")) },
                 )
                 ColorTab.ADJUST -> AdjustTab(grade, onGrade)
+                ColorTab.HSL -> HslTab(grade, onGrade)
+                ColorTab.CURVES -> CurvesTab(grade, onGrade)
             }
         }
     }
@@ -375,4 +385,168 @@ private fun AdjustTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
         enabled = grade.hasAdjustments,
         modifier = Modifier.padding(top = Spacing.s),
     ) { Text("Reset adjustments", color = c.danger) }
+}
+
+/** Per-colour hue, saturation and luminance (like a colour mixer). */
+@Composable
+private fun HslTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
+    val c = CineMind.colors
+    var band by rememberSaveable { mutableStateOf(HueBand.ORANGE) }
+    val shift = grade.hsl[band] ?: HslShift()
+    val sliderColors = SliderDefaults.colors(thumbColor = Color(band.swatch), activeTrackColor = Color(band.swatch), inactiveTrackColor = c.surfaceSunken)
+    Text("Pick a colour, then change just that colour", style = MaterialTheme.typography.bodySmall, color = c.textSecondary, modifier = Modifier.padding(top = Spacing.s))
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.padding(vertical = Spacing.s)) {
+        HueBand.entries.forEach { b ->
+            val sel = b == band
+            val changed = grade.hsl[b]?.isZero == false
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color(b.swatch))
+                    .border(if (sel) 3.dp else if (changed) 2.dp else 0.dp, if (sel) c.textPrimary else c.accent, CircleShape)
+                    .clickable { band = b }
+                    .semantics { contentDescription = b.label + if (changed) " (changed)" else "" },
+            )
+        }
+    }
+    fun set(next: HslShift) = onGrade(grade.copy(hsl = (grade.hsl + (band to next)).filterValues { !it.isZero }))
+    @Composable
+    fun row(label: String, value: Float, apply: (Float) -> HslShift) {
+        var v by remember(band, value) { mutableFloatStateOf(value) }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = Spacing.xs)) {
+            Text("${band.label} ${label.lowercase(Locale.ROOT)}", style = MaterialTheme.typography.labelLarge, color = c.textSecondary, modifier = Modifier.weight(1f))
+            Text(String.format(Locale.ROOT, "%+.2f", v), style = MaterialTheme.typography.labelMedium, color = c.textTertiary)
+        }
+        Slider(value = v, valueRange = -1f..1f, onValueChange = { v = it }, onValueChangeFinished = { set(apply(v)) }, colors = sliderColors, modifier = Modifier.semantics { contentDescription = "${band.label} $label" })
+    }
+    row("Hue", shift.hue) { shift.copy(hue = it) }
+    row("Saturation", shift.saturation) { shift.copy(saturation = it) }
+    row("Luminance", shift.luminance) { shift.copy(luminance = it) }
+    Row {
+        TextButton(onClick = { set(HslShift()) }, enabled = !shift.isZero) { Text("Reset ${band.label.lowercase(Locale.ROOT)}") }
+        TextButton(onClick = { onGrade(grade.copy(hsl = emptyMap())) }, enabled = grade.hsl.isNotEmpty()) { Text("Reset all colours", color = c.danger) }
+    }
+}
+
+private enum class CurveChannel(val label: String, val color: Long) { MASTER("RGB", 0xFFFFFFFF), RED("Red", 0xFFE5484D), GREEN("Green", 0xFF30A46C), BLUE("Blue", 0xFF0090FF) }
+
+/** Tone curves: drag points, tap to add one, long-press a point to remove it. */
+@Composable
+private fun CurvesTab(grade: ColorGrade, onGrade: (ColorGrade) -> Unit) {
+    val c = CineMind.colors
+    var channel by rememberSaveable { mutableStateOf(CurveChannel.MASTER) }
+    val curves = grade.curves
+    val saved = when (channel) {
+        CurveChannel.MASTER -> curves.master
+        CurveChannel.RED -> curves.red
+        CurveChannel.GREEN -> curves.green
+        CurveChannel.BLUE -> curves.blue
+    }
+    fun withCurve(t: ToneCurve) = when (channel) {
+        CurveChannel.MASTER -> curves.copy(master = t)
+        CurveChannel.RED -> curves.copy(red = t)
+        CurveChannel.GREEN -> curves.copy(green = t)
+        CurveChannel.BLUE -> curves.copy(blue = t)
+    }
+    val commit = { t: ToneCurve -> onGrade(grade.copy(curves = withCurve(t.normalized()))) }
+    ChoicePills(CurveChannel.entries, channel, { it.label }, { channel = it }, contentPadding = PaddingValues(0.dp), modifier = Modifier.padding(top = Spacing.s))
+    var points by remember(channel, saved) { mutableStateOf(saved.points) }
+    var drag by remember(channel) { mutableStateOf(-1) }
+    val line = Color(channel.color)
+    val grid = c.hairline
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .padding(vertical = Spacing.s)
+            .fillMaxWidth()
+            .aspectRatio(1.4f)
+            .clip(RoundedCornerShape(Radius.m))
+            .background(c.surfaceSunken)
+            .pointerInput(channel, saved) {
+                fun toPoint(o: androidx.compose.ui.geometry.Offset) = (o.x / size.width).coerceIn(0f, 1f) to (1f - o.y / size.height).coerceIn(0f, 1f)
+                fun nearest(o: androidx.compose.ui.geometry.Offset): Int {
+                    var best = -1
+                    var bestD = 48.dp.toPx()
+                    points.forEachIndexed { i, (x, y) ->
+                        val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                        if (d < bestD) { bestD = d; best = i }
+                    }
+                    return best
+                }
+                detectTapGestures(
+                    onTap = { o ->
+                        if (nearest(o) < 0 && points.size < ToneCurve.MAX_POINTS) {
+                            val (x, _) = toPoint(o)
+                            commit(ToneCurve(points + (x to ToneCurve(points).map(x))))
+                        }
+                    },
+                    onLongPress = { o ->
+                        val i = nearest(o)
+                        if (i > 0 && i < points.lastIndex) commit(ToneCurve(points.filterIndexed { j, _ -> j != i }))
+                    },
+                )
+            }
+            .pointerInput(channel, saved) {
+                androidx.compose.foundation.gestures.detectDragGestures(
+                    onDragStart = { o ->
+                        var best = -1
+                        var bestD = 48.dp.toPx()
+                        points.forEachIndexed { i, (x, y) ->
+                            val d = kotlin.math.hypot(x * size.width - o.x, (1f - y) * size.height - o.y)
+                            if (d < bestD) { bestD = d; best = i }
+                        }
+                        drag = best
+                    },
+                    onDragEnd = { if (drag >= 0) commit(ToneCurve(points)); drag = -1 },
+                    onDragCancel = { drag = -1 },
+                    onDrag = { change, _ ->
+                        val i = drag
+                        if (i >= 0) {
+                            change.consume()
+                            val x = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val y = (1f - change.position.y / size.height).coerceIn(0f, 1f)
+                            val lo = if (i == 0) 0f else points[i - 1].first + 0.02f
+                            val hi = if (i == points.lastIndex) 1f else points[i + 1].first - 0.02f
+                            // End points stay at the edges; they only move up and down.
+                            val nx = if (i == 0) 0f else if (i == points.lastIndex) 1f else x.coerceIn(lo, hi)
+                            points = points.toMutableList().also { it[i] = nx to y }
+                        }
+                    },
+                )
+            },
+    ) {
+        for (k in 1..3) {
+            val gx = size.width * k / 4f
+            val gy = size.height * k / 4f
+            drawLine(grid, androidx.compose.ui.geometry.Offset(gx, 0f), androidx.compose.ui.geometry.Offset(gx, size.height))
+            drawLine(grid, androidx.compose.ui.geometry.Offset(0f, gy), androidx.compose.ui.geometry.Offset(size.width, gy))
+        }
+        drawLine(grid, androidx.compose.ui.geometry.Offset(0f, size.height), androidx.compose.ui.geometry.Offset(size.width, 0f), strokeWidth = 2f)
+        val curve = ToneCurve(points)
+        val path = androidx.compose.ui.graphics.Path()
+        val steps = 64
+        for (i in 0..steps) {
+            val x = i / steps.toFloat()
+            val px = x * size.width
+            val py = (1f - curve.map(x)) * size.height
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        drawPath(path, line, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f))
+        points.forEachIndexed { i, (x, y) ->
+            val o = androidx.compose.ui.geometry.Offset(x * size.width, (1f - y) * size.height)
+            drawCircle(if (i == drag) c.accent else line, radius = 14f, center = o)
+            drawCircle(c.surfaceSunken, radius = 7f, center = o)
+        }
+    }
+    Text("Drag a point. Tap the curve to add one; press and hold a point to remove it.", style = MaterialTheme.typography.bodySmall, color = c.textTertiary)
+    Text("Ready-made", style = MaterialTheme.typography.labelLarge, color = c.textSecondary, modifier = Modifier.padding(top = Spacing.s))
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = Spacing.xs)) {
+        CurvePreset.entries.forEach { p ->
+            com.cinemind.core.ui.components.Pill(text = p.label, selected = saved == p.curve, onClick = { commit(p.curve) })
+        }
+    }
+    Row {
+        TextButton(onClick = { commit(ToneCurve()) }, enabled = !saved.isIdentity) { Text("Reset ${channel.label}") }
+        TextButton(onClick = { onGrade(grade.copy(curves = ToneCurves())) }, enabled = !curves.isIdentity) { Text("Reset all curves", color = c.danger) }
+    }
 }

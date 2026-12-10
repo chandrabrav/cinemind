@@ -117,6 +117,8 @@ class TimelineViewModel @Inject constructor(
     private val textRepository: com.cinemind.core.domain.repository.TextLayerRepository,
     private val llm: com.cinemind.feature.ai.llm.ondevice.OnDeviceLlm,
     private val assistant: com.cinemind.feature.ai.cloud.EditAssistant,
+    private val modelStore: com.cinemind.feature.ai.llm.ondevice.ModelStore,
+    private val modelDownloads: com.cinemind.feature.ai.llm.ondevice.ModelDownloadManager,
 ) : ViewModel() {
 
     private val preview = PreviewPlayer(appContext)
@@ -658,6 +660,216 @@ class TimelineViewModel @Inject constructor(
                 commitVoice(placed, select = base.id)
             }
             onDone(result.exceptionOrNull()?.message)
+        }
+    }
+
+    // ---- AI tools: auto reframe, upscale, 3D zoom -----------------------------------------------
+
+    private val _aiWorking = MutableStateFlow<String?>(null)
+    /** What an AI tool is doing right now (with a percentage), or null. */
+    val aiWorking: StateFlow<String?> = _aiWorking.asStateFlow()
+
+    /**
+     * The model file for [spec], downloading it first when needed (the user sees progress here).
+     * Null when the download failed or was refused (e.g. Wi-Fi only on mobile data).
+     */
+    private suspend fun toolModel(spec: com.cinemind.feature.ai.llm.ondevice.ModelSpec, label: String): java.io.File? {
+        if (modelStore.isInstalled(spec)) return modelStore.file(spec)
+        val other = modelDownloads.activeState()?.first
+        if (other != null && other.id != spec.id) {
+            Toast.makeText(appContext, "${other.name} is downloading. Try again when it's done.", Toast.LENGTH_LONG).show()
+            return null
+        }
+        if (other == null) modelDownloads.start(spec)
+        val end = modelDownloads.state(spec).first { st ->
+            when (st) {
+                is com.cinemind.feature.ai.llm.ondevice.ModelState.Downloading -> { _aiWorking.value = "Getting $label model ${(st.fraction * 100).toInt()}%"; false }
+                com.cinemind.feature.ai.llm.ondevice.ModelState.Verifying -> { _aiWorking.value = "Checking $label model"; false }
+                com.cinemind.feature.ai.llm.ondevice.ModelState.Installed, is com.cinemind.feature.ai.llm.ondevice.ModelState.Failed,
+                is com.cinemind.feature.ai.llm.ondevice.ModelState.Paused -> true
+                com.cinemind.feature.ai.llm.ondevice.ModelState.NotInstalled -> false
+            }
+        }
+        return when (end) {
+            com.cinemind.feature.ai.llm.ondevice.ModelState.Installed -> modelStore.file(spec)
+            is com.cinemind.feature.ai.llm.ondevice.ModelState.Failed -> {
+                Toast.makeText(appContext, end.message, Toast.LENGTH_LONG).show(); null
+            }
+            else -> {
+                Toast.makeText(appContext, "The $label model download stopped. Try again, or get it in AI models.", Toast.LENGTH_LONG).show(); null
+            }
+        }
+    }
+
+    private fun runTool(label: String, work: suspend () -> Unit) {
+        if (_aiWorking.value != null) return
+        _aiWorking.value = label
+        viewModelScope.launch {
+            runCatching { work() }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                CineMindLogger.e(it, "$label failed")
+                Toast.makeText(appContext, it.message ?: "$label didn't work on this clip", Toast.LENGTH_LONG).show()
+            }
+            _aiWorking.value = null
+        }
+    }
+
+    /**
+     * Auto reframe: finds the main face through the selected video clip and pans the filled
+     * picture so it stays in the frame (motion keyframes; edit or remove them in Crop & move).
+     */
+    fun autoReframeSelected() {
+        val clip = history?.present?.firstOrNull { it.id == _editor.value.selectedClipId } ?: return
+        val asset = assets[clip.assetId]?.takeIf { it.isVideo || it.isImage } ?: return
+        val p = project.value
+        val frameAspect = (p?.resolutionWidth ?: 1080).toFloat() / (p?.resolutionHeight ?: 1920).coerceAtLeast(1)
+        runTool("Auto reframe") {
+            val model = toolModel(com.cinemind.feature.ai.llm.ondevice.ModelCatalog.FACE_FINDER, "face finder") ?: return@runTool
+            _aiWorking.value = "Finding the face 0%"
+            val result = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.cinemind.feature.editor.timeline.ai.FaceFinder(model).use { finder ->
+                    if (asset.isImage) {
+                        val bmp = android.graphics.BitmapFactory.decodeStream(appContext.contentResolver.openInputStream(Uri.parse(asset.uri))) ?: return@use null
+                        val face = finder.find(bmp).firstOrNull()
+                        val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                        bmp.recycle()
+                        listOf(com.cinemind.core.domain.vision.FaceSample(clip.sourceInUs, face?.cx, face?.cy), com.cinemind.core.domain.vision.FaceSample(clip.sourceOutUs, face?.cx, face?.cy)) to aspect
+                    } else {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(appContext, Uri.parse(asset.uri))
+                            val len = clip.sourceOutUs - clip.sourceInUs
+                            val step = 500_000L
+                            val count = (len / step).toInt().coerceIn(1, 240)
+                            var aspect = asset.width.toFloat() / asset.height.coerceAtLeast(1)
+                            val samples = (0..count).map { i ->
+                                kotlinx.coroutines.yield()
+                                val t = clip.sourceInUs + len * i / count
+                                val frame = retriever.getScaledFrameAtTime(t, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640)
+                                _aiWorking.value = "Finding the face ${(i * 100) / count}%"
+                                if (frame == null) com.cinemind.core.domain.vision.FaceSample(t, null, null)
+                                else {
+                                    aspect = frame.width.toFloat() / frame.height.coerceAtLeast(1)
+                                    // The biggest face is the one the video is about.
+                                    val face = finder.find(frame).maxByOrNull { it.area * it.score }
+                                    frame.recycle()
+                                    com.cinemind.core.domain.vision.FaceSample(t, face?.cx, face?.cy, face?.width ?: 0f)
+                                }
+                            }
+                            samples to aspect
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }
+                }
+            } ?: return@runTool
+            val (samples, srcAspect) = result
+            if (samples.none { it.cx != null }) {
+                Toast.makeText(appContext, "No face found in this clip", Toast.LENGTH_SHORT).show()
+                return@runTool
+            }
+            val keys = com.cinemind.core.domain.vision.AutoReframe.keys(clip, samples, srcAspect, frameAspect)
+            val now = history?.present?.firstOrNull { it.id == clip.id } ?: return@runTool
+            val framing = com.cinemind.core.domain.editing.ClipFraming.decode(now.framing)
+            setFraming(clip.id, com.cinemind.core.domain.vision.AutoReframe.apply(framing, keys))
+            Toast.makeText(appContext, "Reframed to follow the face. Fine-tune in Crop & move.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * AI upscale for the selected photo: 4× with Real-ESRGAN, then sized so the long side is at
+     * most 2560 px. The clip switches to the new picture (one undo step; the original is kept).
+     */
+    fun upscaleSelected() {
+        val clip = history?.present?.firstOrNull { it.id == _editor.value.selectedClipId } ?: return
+        val asset = assets[clip.assetId]?.takeIf { it.isImage } ?: run {
+            Toast.makeText(appContext, "AI upscale works on photos", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (maxOf(asset.width, asset.height) >= 2000) {
+            Toast.makeText(appContext, "This photo is already sharp enough for the video", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runTool("AI upscale") {
+            val model = toolModel(com.cinemind.feature.ai.llm.ondevice.ModelCatalog.UPSCALER, "upscaler") ?: return@runTool
+            _aiWorking.value = "Upscaling 0%"
+            val made = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val opts = android.graphics.BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 }
+                var src = appContext.contentResolver.openInputStream(Uri.parse(asset.uri))?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                    ?: error("Couldn't open the photo")
+                // Pictures from the camera can be stored sideways; follow the EXIF turn.
+                src = rotateByExif(asset, src)
+                // Big inputs make huge outputs: keep the long side at 640 before the 4× step.
+                val long = maxOf(src.width, src.height)
+                if (long > 640) {
+                    val k = 640f / long
+                    src = android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt().coerceAtLeast(1), (src.height * k).toInt().coerceAtLeast(1), true)
+                }
+                val up = com.cinemind.feature.editor.timeline.ai.PhotoUpscaler(model).use { it.upscale(src) { f -> _aiWorking.value = "Upscaling ${(f * 100).toInt()}%" } }
+                src.recycle()
+                val dir = java.io.File(appContext.filesDir, "upscaled").apply { mkdirs() }
+                val file = java.io.File(dir, java.util.UUID.randomUUID().toString() + ".jpg")
+                file.outputStream().use { up.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+                val w = up.width
+                val h = up.height
+                up.recycle()
+                MediaAsset(uri = Uri.fromFile(file).toString(), mimeType = "image/jpeg", width = w, height = h, durationUs = 0, displayName = "Upscaled " + asset.displayName, sizeBytes = file.length())
+            }
+            assetRepository.createAsset(made)
+            assets[made.id] = made
+            val current = history?.present ?: return@runTool
+            commit(current.map { if (it.id == clip.id) it.copy(assetId = made.id) else it }, selectAfter = clip.id)
+            Toast.makeText(appContext, "Photo upscaled to ${made.width}×${made.height}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun rotateByExif(asset: MediaAsset, bmp: android.graphics.Bitmap): android.graphics.Bitmap {
+        val deg = runCatching {
+            appContext.contentResolver.openInputStream(Uri.parse(asset.uri))?.use {
+                when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        }.getOrDefault(0)
+        if (deg == 0) return bmp
+        val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }
+        return android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also { if (it !== bmp) bmp.recycle() }
+    }
+
+    /** 3D zoom on the selected photo at [strength] (0 = off). Makes its depth map first if needed. */
+    fun setDepthZoom(strength: Float) {
+        val clip = history?.present?.firstOrNull { it.id == _editor.value.selectedClipId } ?: return
+        val asset = assets[clip.assetId]?.takeIf { it.isImage } ?: run {
+            Toast.makeText(appContext, "3D zoom works on photos", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val apply = {
+            val now = history?.present?.firstOrNull { it.id == clip.id }
+            if (now != null) setFraming(clip.id, com.cinemind.core.domain.editing.ClipFraming.decode(now.framing).copy(depth3d = strength.coerceIn(0f, 1f)))
+        }
+        if (strength <= 0f || com.cinemind.feature.export.engine.DepthStore.existing(appContext, asset.id) != null) {
+            apply()
+            return
+        }
+        runTool("3D zoom") {
+            val model = toolModel(com.cinemind.feature.ai.llm.ondevice.ModelCatalog.DEPTH, "depth") ?: return@runTool
+            _aiWorking.value = "Reading the depth of the photo"
+            withContext(kotlinx.coroutines.Dispatchers.Default) {
+                var src = appContext.contentResolver.openInputStream(Uri.parse(asset.uri))?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    ?: error("Couldn't open the photo")
+                src = rotateByExif(asset, src)
+                val depth = com.cinemind.feature.editor.timeline.ai.DepthMaker(model).use { it.depth(src) }
+                src.recycle()
+                val target = com.cinemind.feature.export.engine.DepthStore.file(appContext, asset.id)
+                val tmp = java.io.File(target.path + ".part")
+                tmp.outputStream().use { depth.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                depth.recycle()
+                if (!tmp.renameTo(target)) { target.delete(); tmp.renameTo(target) }
+            }
+            apply()
         }
     }
 
@@ -1689,12 +1901,23 @@ class TimelineViewModel @Inject constructor(
         OverlayEditing.trim(clips, c.id, c.timelineInUs + startDeltaUs, c.timelineOutUs + endDeltaUs, src, mainLengthUs())
     }
 
-    /** Green screen / mask of the selected overlay (one undo step). */
-    fun setOverlayKeyMask(chroma: com.cinemind.core.domain.editing.ChromaKey?, mask: com.cinemind.core.domain.editing.MaskShape, feather: Float) = editOverlay { clips, c ->
+    /** Green screen, mask and blend of the selected overlay (one undo step). */
+    fun setOverlayKeyMask(framing: com.cinemind.core.domain.editing.ClipFraming) = editOverlay { clips, c ->
         clips.map {
             if (it.id != c.id) it
-            else it.copy(framing = com.cinemind.core.domain.editing.ClipFraming.decode(it.framing).copy(chroma = chroma, mask = mask, maskFeather = feather.coerceIn(0f, 0.3f)).encode())
+            else {
+                val now = com.cinemind.core.domain.editing.ClipFraming.decode(it.framing)
+                it.copy(framing = now.copy(chroma = framing.chroma, mask = framing.mask, maskFeather = framing.maskFeather.coerceIn(0f, 0.3f), maskPlace = framing.maskPlace, blend = framing.blend).encode())
+            }
         }
+    }
+
+    /** Mask of the selected main-track clip (one undo step). */
+    fun setSelectedClipMask(framing: com.cinemind.core.domain.editing.ClipFraming) {
+        val id = _editor.value.selectedClipId ?: return
+        val clip = history?.present?.firstOrNull { it.id == id } ?: return
+        val now = com.cinemind.core.domain.editing.ClipFraming.decode(clip.framing)
+        setFraming(id, now.copy(mask = framing.mask, maskFeather = framing.maskFeather.coerceIn(0f, 0.3f), maskPlace = framing.maskPlace))
     }
 
     fun setOverlayTransform(x: Float, y: Float, scale: Float, rotation: Float, opacity: Float) = editOverlay { clips, c ->

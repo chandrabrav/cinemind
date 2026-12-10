@@ -28,6 +28,8 @@ data class ModelSpec(
     val tokensPerSecond: Float = 25f,
     /** A speech-to-text model (Whisper) run with LiteRT, not a language model. */
     val speech: Boolean = false,
+    /** A small vision tool (face finder, upscaler, depth) used by editor features, not a language model. */
+    val tool: Boolean = false,
 )
 
 /**
@@ -151,11 +153,62 @@ object ModelCatalog {
         speech = true,
     )
 
+    /** Finds faces and their eyes (YuNet): Auto reframe keeps the face in a vertical frame. */
+    val FACE_FINDER = ModelSpec(
+        id = "yunet-face",
+        name = "Face finder (Auto reframe)",
+        fileName = "yunet_fp16.tflite",
+        url = "https://huggingface.co/litert-community/YuNet-Face-LiteRT/resolve/main/yunet_fp16.tflite",
+        sizeBytes = 256_228L,
+        sha256 = "ced5f52bef6e76ad4a66d1055b2b404336ceafbae8eeac8fed6aa9c7b2e4d776",
+        license = "BSD-3-Clause (YuNet, libfacedetection)",
+        summary = "Turns a landscape video into a vertical one that follows the face. Tiny and fast.",
+        supportsImages = true,
+        format = "tflite-1",
+        tool = true,
+    )
+
+    /** Makes small photos sharp at full size (Real-ESRGAN general x4v3). */
+    val UPSCALER = ModelSpec(
+        id = "real-esrgan-x4v3",
+        name = "Photo upscaler (Real-ESRGAN)",
+        fileName = "realesr_general_x4v3.tflite",
+        url = "https://huggingface.co/litert-community/real-esrgan-x4v3-litert/resolve/main/realesr_general_x4v3.tflite",
+        sizeBytes = 3_549_456L,
+        sha256 = "6d597b46d812ada42bdde641ec6e78c0ef0b78ff5a825fcfd74b9a1b3bcbe9a4",
+        license = "BSD-3-Clause (Real-ESRGAN)",
+        summary = "AI upscale for small or blurry photos: up to 4× the detail, so they stay sharp in a 1080p video.",
+        supportsImages = true,
+        format = "tflite-1",
+        tool = true,
+    )
+
+    /** Guesses how far away each part of a photo is (MiDaS small): powers 3D zoom. */
+    val DEPTH = ModelSpec(
+        id = "midas-small",
+        name = "Depth (3D photo zoom)",
+        fileName = "midas_small_256_fp16.tflite",
+        url = "https://huggingface.co/litert-community/MiDaS-small/resolve/main/midas_small_256_fp16.tflite",
+        sizeBytes = 33_507_904L,
+        sha256 = "bec9bce704789e504ec306196fcb0aabe90fd25c2b9d7db382339741950890ca",
+        license = "MIT (MiDaS, Intel ISL)",
+        summary = "Gives photos a 3D camera move: the subject comes forward while the background stays back. About 34 MB.",
+        supportsImages = true,
+        format = "tflite-1",
+        tool = true,
+    )
+
     // Order matters: "automatic" picks the first installed planner, so Spark X2.5 4B comes first.
-    val ALL: List<ModelSpec> = listOf(GEMMA_4_E2B, GEMMA_4_E4B, SPARK_X25_4B, SPARK_X26_1_7B, WHISPER_TINY, WHISPER_BASE, WHISPER_MEDIUM)
+    val ALL: List<ModelSpec> = listOf(
+        GEMMA_4_E2B, GEMMA_4_E4B, SPARK_X25_4B, SPARK_X26_1_7B, WHISPER_TINY, WHISPER_BASE, WHISPER_MEDIUM,
+        FACE_FINDER, UPSCALER, DEPTH,
+    )
 
     /** Models that see and hear (Gemma). */
-    val VISUAL: List<ModelSpec> get() = ALL.filter { !it.reasoning && !it.speech }
+    val VISUAL: List<ModelSpec> get() = ALL.filter { !it.reasoning && !it.speech && !it.tool }
+
+    /** Small vision tools used by editor features (face finder, upscaler, depth). */
+    val TOOLS: List<ModelSpec> get() = ALL.filter { it.tool }
 
     /** Planning / reasoning models (Spark). */
     val PLANNERS: List<ModelSpec> get() = ALL.filter { it.reasoning }

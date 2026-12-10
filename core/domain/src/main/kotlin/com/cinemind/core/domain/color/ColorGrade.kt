@@ -22,10 +22,15 @@ data class ColorGrade(
     val highlights: Float = 0f,
     val shadows: Float = 0f,
     val fade: Float = 0f,
+    /** Per-colour hue / saturation / luminance shifts (only changed bands are kept). */
+    val hsl: Map<HueBand, HslShift> = emptyMap(),
+    /** Tone curves (all channels, and red / green / blue). */
+    val curves: ToneCurves = ToneCurves(),
 ) {
     val hasLook: Boolean get() = lutId != null && lutIntensity > 0.001f
     val hasAdjustments: Boolean
-        get() = listOf(exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows, fade).any { kotlin.math.abs(it) > 0.001f }
+        get() = listOf(exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows, fade).any { kotlin.math.abs(it) > 0.001f } ||
+                hsl.values.any { !it.isZero } || !curves.isIdentity
     val isNeutral: Boolean get() = !hasLook && !hasAdjustments
 
     fun encode(): String = if (isNeutral) "" else buildList {
@@ -40,6 +45,8 @@ data class ColorGrade(
         if (highlights != 0f) add("hi=${f(highlights)}")
         if (shadows != 0f) add("sh=${f(shadows)}")
         if (fade != 0f) add("fade=${f(fade)}")
+        if (hsl.values.any { !it.isZero }) add("hsl=" + ColorExtrasMath.encodeHsl(hsl))
+        if (!curves.isIdentity) add("crv=" + curves.encode())
     }.joinToString(";")
 
     companion object {
@@ -64,6 +71,8 @@ data class ColorGrade(
                 highlights = n("hi", -1f, 1f),
                 shadows = n("sh", -1f, 1f),
                 fade = n("fade", 0f, 1f),
+                hsl = m["hsl"]?.let { ColorExtrasMath.decodeHsl(it) } ?: emptyMap(),
+                curves = m["crv"]?.let { ToneCurves.decode(it) } ?: ToneCurves(),
             )
         }
     }
@@ -104,6 +113,12 @@ object ColorMath {
             val sat = (max(r, max(gr, b)) - min(r, min(gr, b))).coerceIn(0f, 1f)
             val k = (1f + g.saturation) * (1f + g.vibrance * (1f - sat))
             r = l + (r - l) * k; gr = l + (gr - l) * k; b = l + (b - l) * k
+        }
+        if (g.hsl.isNotEmpty() || !g.curves.isIdentity) {
+            val t = floatArrayOf(r.coerceIn(0f, 1f), gr.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+            ColorExtrasMath.applyHsl(t, g.hsl)
+            ColorExtrasMath.applyCurves(t, g.curves)
+            r = t[0]; gr = t[1]; b = t[2]
         }
         if (g.fade > 0f) {
             val lift = 0.22f * g.fade

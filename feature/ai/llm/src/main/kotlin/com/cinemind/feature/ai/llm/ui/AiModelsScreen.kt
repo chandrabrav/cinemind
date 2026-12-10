@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -239,6 +240,23 @@ fun AiModelsScreen(viewModel: AiModelsViewModel = hiltViewModel()) {
             TextButton(onClick = viewModel::speechOff, modifier = Modifier.padding(horizontal = Spacing.gutter)) { Text("Use Gemma for speech instead", color = c.textSecondary) }
         }
 
+        SectionHeader("AI tools (optional)", hint = "Small models for editor features: Auto reframe, AI upscale and 3D zoom. Each tool asks for its model when you first use it.")
+        ModelCatalog.TOOLS.forEach { spec ->
+            val state by viewModel.state(spec).collectAsStateWithLifecycle()
+            ModelCard(
+                spec = spec,
+                state = state,
+                selected = true,
+                onSelect = {},
+                onDownload = { viewModel.download(spec) },
+                onPause = viewModel::pause,
+                onDelete = { viewModel.delete(spec) },
+                record = if (state == ModelState.Installed) viewModel.record(spec) else null,
+                inUseText = "Ready in the editor",
+                showRadio = false,
+            )
+        }
+
         SectionHeader("Options")
         GlassCard(modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter)) {
             SettingRow("Use AI in Smart edit", subtitle = "Reads your brief and describes your shots") {
@@ -289,11 +307,12 @@ private fun ModelCard(
     onDelete: () -> Unit,
     record: com.cinemind.feature.ai.llm.ondevice.ModelRecord? = null,
     inUseText: String = "In use for Smart edit and captions",
+    showRadio: Boolean = true,
 ) {
     val c = CineMind.colors
     GlassCard(modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = selected, onClick = onSelect)
+            if (showRadio) RadioButton(selected = selected, onClick = onSelect) else Spacer(Modifier.width(Spacing.s))
             Column(modifier = Modifier.weight(1f)) {
                 Text(spec.name, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                 Text("${DownloadMath.formatBytes(spec.sizeBytes)} · ${spec.license}", style = MaterialTheme.typography.labelSmall, color = c.textTertiary)

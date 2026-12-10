@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Gradient
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ContentCopy
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -156,6 +159,8 @@ fun TimelineScreen(
     val previewPlayer by viewModel.playerFlow.collectAsStateWithLifecycle()
     val previewBuilding by viewModel.previewBuilding.collectAsStateWithLifecycle()
     val reversing by viewModel.reversing.collectAsStateWithLifecycle()
+    val aiWorking by viewModel.aiWorking.collectAsStateWithLifecycle()
+    var showDepth by remember { mutableStateOf(false) }
     val layerOrder by viewModel.layerOrder.collectAsStateWithLifecycle()
     var showLayers by remember { mutableStateOf(false) }
     LaunchedEffect(captionsUi.captions, captionsUi.style) { viewModel.setPreviewCaptions(captionsUi.captions, captionsUi.style) }
@@ -245,6 +250,7 @@ fun TimelineScreen(
     var textBounds by remember { mutableStateOf<Map<String, android.graphics.RectF>>(emptyMap()) }
     var showAudio by remember { mutableStateOf(false) }
     var keyMaskSheet by remember { mutableStateOf<Boolean?>(null) }
+    var showClipMask by remember { mutableStateOf(false) }
     var showMusicIdeas by remember { mutableStateOf(false) }
     var showTts by remember { mutableStateOf(false) }
     var showAssistant by remember { mutableStateOf(false) }
@@ -333,6 +339,7 @@ fun TimelineScreen(
                 showPlayer = true,
                 building = previewBuilding || reversing != null,
                 onFullscreen = if (fullscreen) null else ({ fullscreen = true; controlsVisible = true }),
+                busyText = aiWorking,
             )
 
             if (!fullscreen) {
@@ -449,6 +456,10 @@ fun TimelineScreen(
                             EditorAction(Icons.Default.ContentCut, "Split") { viewModel.splitSelectedAtPlayhead() },
                             EditorAction(Icons.Default.Speed, "Speed") { showSpeed = true },
                             EditorAction(Icons.Default.Crop, "Crop & move") { showFraming = true },
+                            EditorAction(Icons.Default.Gradient, "Mask") { showClipMask = true },
+                            EditorAction(Icons.Default.CenterFocusStrong, "Auto reframe", enabled = aiWorking == null) { viewModel.autoReframeSelected() },
+                            EditorAction(Icons.Default.AutoAwesome, "AI upscale", enabled = selected.asset?.isImage == true && aiWorking == null) { viewModel.upscaleSelected() },
+                            EditorAction(Icons.Default.ViewInAr, "3D zoom", enabled = selected.asset?.isImage == true && aiWorking == null) { showDepth = true },
                             EditorAction(Icons.Default.Palette, "Colour") { showColor = true },
                             EditorAction(Icons.Default.Animation, "Transition") { adjustOpen = true },
                             EditorAction(Icons.Default.AcUnit, "Freeze", enabled = selected.asset?.isVideo == true) { viewModel.freezeFrameAtPlayhead() },
@@ -464,7 +475,7 @@ fun TimelineScreen(
                         actions = listOf(
                             EditorAction(Icons.Default.Tune, "Adjust") { adjustOpen = true },
                             EditorAction(Icons.Default.Wallpaper, "Green screen") { keyMaskSheet = false },
-                            EditorAction(Icons.Default.Crop, "Mask") { keyMaskSheet = true },
+                            EditorAction(Icons.Default.Gradient, "Mask & blend") { keyMaskSheet = true },
                             EditorAction(Icons.Default.PersonRemove, "Cutout") { showCutout = true },
                             EditorAction(Icons.Default.Delete, "Delete") { viewModel.deleteOverlay() },
                         ),
@@ -655,6 +666,26 @@ fun TimelineScreen(
             entries = remember(editor.texts, layerOrder, captionsUi.captions, editor.overlays) { viewModel.layerEntries() },
             onMove = viewModel::moveLayer,
             onDismiss = { showLayers = false },
+        )
+    }
+
+    if (showDepth) {
+        val sel = selected
+        if (sel == null) LaunchedEffect(Unit) { showDepth = false } else DepthZoomSheet(
+            current = com.cinemind.core.domain.editing.ClipFraming.decode(sel.clip.framing).depth3d,
+            onPick = { viewModel.setDepthZoom(it) },
+            onDismiss = { showDepth = false },
+        )
+    }
+
+    if (showClipMask) {
+        val sel = selected
+        if (sel == null) LaunchedEffect(Unit) { showClipMask = false } else KeyMaskSheet(
+            framing = com.cinemind.core.domain.editing.ClipFraming.decode(sel.clip.framing),
+            startWithMask = true,
+            onChange = viewModel::setSelectedClipMask,
+            onDismiss = { showClipMask = false },
+            isOverlay = false,
         )
     }
 
@@ -1014,6 +1045,7 @@ private fun PreviewStage(
     /** Shows a small loader while the preview rebuilds after an edit. */
     building: Boolean = false,
     onFullscreen: (() -> Unit)? = null,
+    busyText: String? = null,
 ) {
     val c = CineMind.colors
     val ratio = project?.let { it.resolutionWidth.toFloat() / it.resolutionHeight } ?: (9f / 16f)
@@ -1067,16 +1099,25 @@ private fun PreviewStage(
             }
             // Captions sit above the picture and its transitions, as in the export.
             captionLayer()
-            if (building) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    color = c.onStage,
-                    strokeWidth = 2.dp,
+            if (building || busyText != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(Spacing.s)
-                        .size(18.dp)
-                        .semantics { contentDescription = "Updating the preview" },
-                )
+                        .then(if (busyText != null) Modifier.background(c.stage.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(50)).padding(horizontal = Spacing.s, vertical = 4.dp) else Modifier),
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = c.onStage,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .semantics { contentDescription = busyText ?: "Updating the preview" },
+                    )
+                    if (busyText != null) {
+                        Text(busyText, color = c.onStage, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = Spacing.s))
+                    }
+                }
             }
         }
 
@@ -1262,3 +1303,21 @@ private val TIMELINE_HEIGHT = 236.dp
 
 /** Bottom-bar categories that open a row of their own tools (others open their sheet directly). */
 internal enum class ToolCategory { EDIT, AUDIO, TEXT, OVERLAY, AI }
+
+/** 3D zoom strength for a photo (the depth model is fetched the first time). */
+@Composable
+private fun DepthZoomSheet(current: Float, onPick: (Float) -> Unit, onDismiss: () -> Unit) {
+    val c = CineMind.colors
+    com.cinemind.core.ui.components.CineMindSheet(onDismiss = onDismiss, title = "3D zoom") {
+        Text(
+            "The camera moves into the photo and the subject comes forward from the background. The first time, a small depth model (about 34 MB) is downloaded.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.textSecondary,
+        )
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Spacing.xs), modifier = Modifier.padding(vertical = Spacing.s)) {
+            listOf(0f to "Off", 0.35f to "Subtle", 0.65f to "Medium", 1f to "Strong").forEach { (v, label) ->
+                com.cinemind.core.ui.components.Pill(text = label, selected = kotlin.math.abs(current - v) < 0.01f, onClick = { onPick(v); onDismiss() })
+            }
+        }
+    }
+}

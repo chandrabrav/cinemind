@@ -56,6 +56,8 @@ data class RenderSource(
     val height: Int = 0,
     /** AI subject cutout of this file ([MatteStore]), if one was made. */
     val matte: String? = null,
+    /** Depth map of a photo ([DepthStore]), if one was made (for 3D zoom). */
+    val depth: String? = null,
 )
 
 /** Background music for a render. */
@@ -75,6 +77,13 @@ data class RenderMusic(
  */
 @OptIn(UnstableApi::class)
 class TimelineRenderer(private val context: Context) {
+
+    /** 3D zoom for a photo clip that has a depth map and the setting on. */
+    private fun depthEffect(clip: Clip, source: RenderSource, framing: ClipFraming): Depth3dEffect? {
+        if (source.isVideo || framing.depth3d <= 0f) return null
+        val file = source.depth?.let { File(it) }?.takeIf { it.isFile } ?: return null
+        return Depth3dEffect(file, clip.timelineInUs, clip.timelineOutUs - clip.timelineInUs, framing.depth3d)
+    }
 
     /**
      * @param music optional background music: a second, audio-only sequence (looped / cut to the
@@ -141,6 +150,7 @@ class TimelineRenderer(private val context: Context) {
             buildList<Effect> {
                 if (source.isVideo && source.frameRate > fps + 1) add(FrameDropEffect.createDefaultFrameDropEffect(fps.toFloat()))
                 val framing = ClipFraming.decode(clip.framing)
+                depthEffect(clip, source, framing)?.let { add(it) }
                 ClipFramingEffects.sourceEffects(framing).forEach { add(it) }
                 add(if (framing.fill) fill else fit)
                 grades[clip.id]?.let { add(ColorLutEffect.create(it)) }
@@ -152,6 +162,8 @@ class TimelineRenderer(private val context: Context) {
             val effects = buildList<Effect> {
                 if (source.isVideo && source.frameRate > fps + 1) add(FrameDropEffect.createDefaultFrameDropEffect(fps.toFloat()))
                 val framing = ClipFraming.decode(clip.framing)
+                // 3D zoom works on the untouched photo, where its depth map lines up.
+                depthEffect(clip, source, framing)?.let { add(it) }
                 // Crop, quarter turns and flips act on the source picture; then it is fitted (or filled) to the frame.
                 ClipFramingEffects.sourceEffects(framing).forEach { add(it) }
                 add(if (framing.fill) fill else fit)

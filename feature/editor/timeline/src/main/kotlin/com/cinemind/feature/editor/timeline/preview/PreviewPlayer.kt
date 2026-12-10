@@ -298,7 +298,7 @@ class PreviewPlayer(context: Context) {
     private fun sourceFor(item: PreviewClip): RenderSource {
         val a = item.asset
         return if (a != null) {
-            RenderSource(a.uri, a.isVideo, a.hasAudio, a.frameRate, a.durationUs, a.width, a.height, com.cinemind.feature.export.engine.MatteStore.existing(appContext, a.id)?.path)
+            RenderSource(a.uri, a.isVideo, a.hasAudio, a.frameRate, a.durationUs, a.width, a.height, com.cinemind.feature.export.engine.MatteStore.existing(appContext, a.id)?.path, com.cinemind.feature.export.engine.DepthStore.existing(appContext, a.id)?.path)
         } else {
             // Missing media plays as black for its length, so the rest of the timeline stays in place.
             RenderSource(Uri.fromFile(blackFrame()).toString(), isVideo = false, hasAudio = false, frameRate = 0f, durationUs = 0)

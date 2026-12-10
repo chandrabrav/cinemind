@@ -67,6 +67,15 @@ internal class KeyMaskEffect(private val framing: ClipFraming) : GlEffect {
                 program.setFloatUniform("uShape", f.mask.ordinal.toFloat())
                 program.setFloatUniform("uFeather", (f.maskFeather * 2f).coerceAtLeast(0.002f))
                 program.setFloatUniform("uAspect", aspect)
+                val place = f.maskPlace
+                // Clockwise on screen is a positive turn here (+y up), so undoing it turns by +angle.
+                val rad = Math.toRadians(place.angle.toDouble())
+                // Shader space has +y up; MaskPlace has +y down.
+                program.setFloatsUniform("uMaskPos", floatArrayOf(place.x, -place.y))
+                program.setFloatsUniform("uMaskRot", floatArrayOf(kotlin.math.cos(rad).toFloat(), kotlin.math.sin(rad).toFloat()))
+                program.setFloatUniform("uMaskSize", place.size.coerceAtLeast(0.1f))
+                program.setFloatUniform("uInvert", if (place.invert) 1f else 0f)
+                program.setFloatUniform("uBlend", f.blend.ordinal.toFloat())
                 program.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             } catch (e: GlUtil.GlException) {
@@ -94,7 +103,9 @@ void main() {
 }
 """
 
-        // Shapes: 0 none, 1 circle, 2 rounded, 3 heart, 4 diamond (MaskShape order).
+        // Shapes (MaskShape order): 0 none, 1 circle, 2 rounded, 3 heart, 4 diamond, 5 linear, 6 mirror, 7 rectangle, 8 star.
+        // Blend (OverlayBlend order): 0 normal, 1 screen (dark parts let through), 2 multiply (light parts let through).
+        // Mask space has +y up here; MaskMath (domain) is the same maths with +y down.
         const val FRAGMENT = """
 precision mediump float;
 uniform sampler2D uTexSampler;
@@ -105,6 +116,11 @@ uniform float uKeyOn;
 uniform float uShape;
 uniform float uFeather;
 uniform float uAspect;
+uniform vec2 uMaskPos;
+uniform vec2 uMaskRot;
+uniform float uMaskSize;
+uniform float uInvert;
+uniform float uBlend;
 varying vec2 vTexSamplingCoord;
 
 vec2 uv(vec3 c) {
@@ -116,8 +132,33 @@ float heart(vec2 p) {
   if (p.y + p.x > 1.0) return sqrt(dot2(p - vec2(0.25, 0.75))) - sqrt(2.0) / 4.0;
   return sqrt(min(dot2(p - vec2(0.0, 1.0)), dot2(p - 0.5 * max(p.x + p.y, 0.0)))) * sign(p.x - p.y);
 }
+float box(vec2 p, vec2 b) {
+  vec2 q = abs(p) - b;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+float star5(vec2 p) {
+  // Five-point star (after Inigo Quilez, MIT), outer radius 0.9.
+  const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+  const vec2 k2 = vec2(-k1.x, k1.y);
+  float r = 0.9;
+  float rf = 0.45;
+  p.x = abs(p.x);
+  p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+  p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+  p.x = abs(p.x);
+  p.y -= r;
+  vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+  float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+  return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
 float shapeDist(vec2 p) {
   if (uShape < 0.5) return -1.0;
+  if (uShape > 4.5) {
+    if (uShape < 5.5) return -p.y;
+    if (uShape < 6.5) return abs(p.y) - 0.5;
+    if (uShape < 7.5) return box(p, vec2(0.8, 0.6));
+    return star5(p);
+  }
   if (uShape < 1.5) {
     vec2 s = vec2(max(uAspect, 1.0), max(1.0 / uAspect, 1.0));
     return length(p * s) - 1.0;
@@ -144,8 +185,27 @@ void main() {
     c.rgb = mix(vec3(luma), c.rgb, clamp(keep * 1.5, 0.0, 1.0));
     a *= keep;
   }
+  if (uBlend > 0.5) {
+    float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+    if (uBlend < 1.5) {
+      // Screen: brightness becomes coverage; colour is lifted so bright parts keep their strength.
+      float m = max(max(c.r, c.g), c.b);
+      a *= m;
+      c.rgb = c.rgb / max(m, 0.001);
+    } else {
+      // Multiply: darkness becomes coverage; colour is pushed down so dark parts keep their strength.
+      float m = 1.0 - min(min(c.r, c.g), c.b);
+      a *= m;
+      c.rgb = 1.0 - (1.0 - c.rgb) / max(m, 0.001);
+    }
+  }
   vec2 p = vTexSamplingCoord * 2.0 - 1.0;
+  if (uShape > 0.5) {
+    vec2 d = p - uMaskPos;
+    p = vec2(d.x * uMaskRot.x - d.y * uMaskRot.y, d.x * uMaskRot.y + d.y * uMaskRot.x) / uMaskSize;
+  }
   float dist = shapeDist(p);
+  if (uInvert > 0.5 && uShape > 0.5) dist = -dist;
   a *= 1.0 - smoothstep(-uFeather, 0.0, dist);
   gl_FragColor = vec4(c.rgb, a);
 }
