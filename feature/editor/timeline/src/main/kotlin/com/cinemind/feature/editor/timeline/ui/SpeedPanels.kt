@@ -43,6 +43,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.cinemind.core.domain.editing.CopiedKeys
 import com.cinemind.core.domain.editing.SpeedEase
 import com.cinemind.core.domain.editing.SpeedMath
 import com.cinemind.core.domain.editing.SpeedPoint
@@ -86,6 +87,9 @@ internal fun SpeedSheet(
     onFreeze: () -> Unit,
     onDismiss: () -> Unit,
     onKeepPitch: (Boolean) -> Unit = {},
+    copied: CopiedKeys = CopiedKeys(),
+    onCopyRamp: () -> Unit = {},
+    onPasteRamp: (all: Boolean) -> Unit = {},
 ) {
     val c = CineMind.colors
     val clip = target.clip
@@ -97,7 +101,7 @@ internal fun SpeedSheet(
             Pill("Speed ramp", tab == 1) { tab = 1 }
         }
         Spacer(Modifier.height(Spacing.m))
-        if (tab == 0) ConstantTab(target, onConstant) else RampTab(target, curve, onRamp)
+        if (tab == 0) ConstantTab(target, onConstant) else RampTab(target, curve, onRamp, copied, onCopyRamp, onPasteRamp)
 
         Spacer(Modifier.height(Spacing.m))
         val smooth = SpeedMath.smoothSlowestSpeed(target.sourceFps, target.projectFps)
@@ -173,10 +177,17 @@ private fun ConstantTab(target: TimelineViewModel.SpeedTarget, onConstant: (Floa
 }
 
 @Composable
-private fun RampTab(target: TimelineViewModel.SpeedTarget, saved: List<SpeedPoint>, onRamp: (List<SpeedPoint>) -> Unit) {
+private fun RampTab(
+    target: TimelineViewModel.SpeedTarget,
+    saved: List<SpeedPoint>,
+    onRamp: (List<SpeedPoint>) -> Unit,
+    copied: CopiedKeys,
+    onCopyRamp: () -> Unit,
+    onPasteRamp: (Boolean) -> Unit,
+) {
     val c = CineMind.colors
     val clip = target.clip
-    var points by remember(clip.id) { mutableStateOf(saved) }
+    var points by remember(clip.id, saved) { mutableStateOf(saved) }
     var selected by remember(clip.id) { mutableIntStateOf(-1) }
     val commit = { list: List<SpeedPoint> -> points = list; onRamp(list) }
 
@@ -187,6 +198,16 @@ private fun RampTab(target: TimelineViewModel.SpeedTarget, saved: List<SpeedPoin
             Pill(p.label, false) {
                 selected = -1
                 commit(p.pointsFor(clip))
+            }
+        }
+    }
+    if (points.size >= 2 || copied.hasSpeed) {
+        Spacer(Modifier.height(Spacing.xs))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            if (points.size >= 2) Pill("Copy ramp", false, onCopyRamp)
+            if (copied.hasSpeed) {
+                Pill("Paste", false) { selected = -1; onPasteRamp(false) }
+                Pill("Paste to all clips", false) { selected = -1; onPasteRamp(true) }
             }
         }
     }

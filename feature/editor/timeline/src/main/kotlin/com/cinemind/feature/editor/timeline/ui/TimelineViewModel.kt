@@ -382,6 +382,22 @@ class TimelineViewModel @Inject constructor(
         }
     }
 
+    /** Adds a bundled-pack or Freesound sound (copied into the app by [load]) at the playhead. */
+    fun addLibrarySound(load: suspend () -> MediaAsset) {
+        viewModelScope.launch {
+            val asset = try {
+                load()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Couldn't add that sound", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            assetRepository.createAsset(asset)
+            placeSound(asset)
+        }
+    }
+
     /** Imports an audio file from the phone as a sound effect at the playhead. */
     fun importSound(uri: Uri) {
         viewModelScope.launch {
@@ -983,6 +999,56 @@ class TimelineViewModel @Inject constructor(
         val encoded = framing.encode()
         if (clips.none { it.id == clipId && it.framing != encoded }) return
         commit(clips.map { if (it.id == clipId) it.copy(framing = encoded) else it }, selectAfter = clipId)
+    }
+
+    // ---- Copy / paste keyframes and ramps ---------------------------------------------------
+
+    private val _copiedKeys = MutableStateFlow(com.cinemind.core.domain.editing.CopiedKeys())
+    /** Motion keyframes and the speed ramp last copied (they stretch to fit the clip they're pasted on). */
+    val copiedKeys: StateFlow<com.cinemind.core.domain.editing.CopiedKeys> = _copiedKeys.asStateFlow()
+
+    fun copyMotion(clipId: String) {
+        val clip = history?.present?.firstOrNull { it.id == clipId } ?: return
+        val keys = com.cinemind.core.domain.editing.ClipFraming.decode(clip.framing).keys
+        if (keys.size < 2) return
+        _copiedKeys.value = _copiedKeys.value.copy(motion = com.cinemind.core.domain.editing.KeyframeCopy.copyMotion(clip, keys))
+        Toast.makeText(appContext, "Motion copied. Open another clip and tap Paste.", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Pastes the copied motion onto one clip, or onto every picture clip (one undo step). */
+    fun pasteMotion(clipId: String, all: Boolean) {
+        val copied = _copiedKeys.value.motion.takeIf { it.size >= 2 } ?: return
+        val clips = history?.present ?: return
+        val next = clips.map { c ->
+            val visual = assets[c.assetId]?.let { it.isVideo || it.isImage } ?: false
+            if ((all && visual) || c.id == clipId) {
+                val f = com.cinemind.core.domain.editing.ClipFraming.decode(c.framing)
+                c.copy(framing = f.copy(keys = com.cinemind.core.domain.editing.KeyframeCopy.pasteMotion(c, copied)).encode())
+            } else c
+        }
+        if (next != clips) commit(next, selectAfter = clipId)
+    }
+
+    fun copySpeed(clipId: String) {
+        val clip = history?.present?.firstOrNull { it.id == clipId } ?: return
+        val points = com.cinemind.core.domain.editing.SpeedMath.decode(clip.speedCurve)
+        if (points.size < 2) return
+        _copiedKeys.value = _copiedKeys.value.copy(speed = com.cinemind.core.domain.editing.KeyframeCopy.copySpeed(clip, points))
+        Toast.makeText(appContext, "Speed ramp copied. Open another clip and tap Paste.", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Pastes the copied speed ramp onto one clip, or onto every video clip (one undo step). */
+    fun pasteSpeed(clipId: String, all: Boolean) {
+        val copied = _copiedKeys.value.speed.takeIf { it.size >= 2 } ?: return
+        val clips = history?.present ?: return
+        val sm = com.cinemind.core.domain.editing.SpeedMath
+        val next = clips.map { c ->
+            val isVideo = assets[c.assetId]?.isVideo == true
+            if (isVideo && (all || c.id == clipId)) {
+                c.copy(speed = 1f, speedCurve = sm.withKeepPitch(sm.encode(com.cinemind.core.domain.editing.KeyframeCopy.pasteSpeed(c, copied)), sm.keepsPitch(c)))
+            } else c
+        }
+        if (next != clips) commit(TimelineEditing.relayout(next), selectAfter = clipId)
     }
 
     // ---- Speed ------------------------------------------------------------------------------

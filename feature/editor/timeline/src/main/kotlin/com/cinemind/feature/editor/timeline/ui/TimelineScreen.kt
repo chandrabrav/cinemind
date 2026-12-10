@@ -152,6 +152,7 @@ fun TimelineScreen(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     val project by viewModel.project.collectAsStateWithLifecycle()
     val editor by viewModel.editor.collectAsStateWithLifecycle()
+    val copiedKeys by viewModel.copiedKeys.collectAsStateWithLifecycle()
     val previewPlayer by viewModel.playerFlow.collectAsStateWithLifecycle()
     val previewBuilding by viewModel.previewBuilding.collectAsStateWithLifecycle()
     val reversing by viewModel.reversing.collectAsStateWithLifecycle()
@@ -737,6 +738,7 @@ fun TimelineScreen(
         SoundsSheet(
             onAdd = { e -> viewModel.addSoundEffect(e); showSounds = false },
             onImport = { showSounds = false; soundPicker.launch(arrayOf("audio/*")) },
+            onAddAsset = { load -> showSounds = false; viewModel.addLibrarySound(load) },
             onDismiss = { showSounds = false },
         )
     }
@@ -787,6 +789,9 @@ fun TimelineScreen(
                 onSeek = { off, exact -> viewModel.seekInClip(target.clip, off, exact) },
                 onFraming = { f -> viewModel.setFraming(target.clip.id, f) },
                 onDismiss = { showFraming = false },
+                copied = copiedKeys,
+                onCopyMotion = { viewModel.copyMotion(target.clip.id) },
+                onPasteMotion = { all -> viewModel.pasteMotion(target.clip.id, all) },
             )
         }
     }
@@ -804,6 +809,9 @@ fun TimelineScreen(
                 onConstant = { s, all -> viewModel.setClipSpeed(target.clip.id, s, all) },
                 onRamp = { pts -> viewModel.setClipRamp(target.clip.id, pts) },
                 onKeepPitch = { on -> viewModel.setKeepPitch(target.clip.id, on) },
+                copied = copiedKeys,
+                onCopyRamp = { viewModel.copySpeed(target.clip.id) },
+                onPasteRamp = { all -> viewModel.pasteSpeed(target.clip.id, all) },
                 onFreeze = {
                     viewModel.freezeFrameAtPlayhead()
                     showSpeed = false
